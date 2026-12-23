@@ -82,6 +82,7 @@ class BookSourceViewModel(
     private val enabledOverrides = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     private val importState =
         MutableStateFlow<BaseImportUiState<BookSource>>(BaseImportUiState.Idle)
+    private val checkSummary = MutableStateFlow<BookSourceCheckSummaryUi?>(null)
     private val _effects = MutableSharedFlow<BookSourceEffect>(extraBufferCapacity = 16)
     val effects = _effects.asSharedFlow()
 
@@ -89,22 +90,35 @@ class BookSourceViewModel(
         viewModelScope.launch {
             var wasRunning = false
             checkGateway.state.collect { state ->
-                if (wasRunning && !state.isRunning) {
-                    val message = if (state.cancelledCount > 0) {
-                        application.getString(
-                            io.legado.app.R.string.book_source_check_cancelled,
-                            state.succeededCount,
-                            state.failedCount,
-                            state.cancelledCount,
+                if (state.isRunning) {
+                    checkSummary.value = null
+                } else if (wasRunning) {
+                    val failedIds = state.failedSourceIds
+                    if (failedIds.isNotEmpty()) {
+                        checkSummary.value = BookSourceCheckSummaryUi(
+                            total = state.total,
+                            succeeded = state.succeededCount,
+                            failed = state.failedCount,
+                            cancelled = state.cancelledCount,
+                            failedIds = failedIds.toImmutableSet(),
                         )
                     } else {
-                        application.getString(
-                            io.legado.app.R.string.book_source_check_completed,
-                            state.succeededCount,
-                            state.failedCount,
-                        )
+                        val message = if (state.cancelledCount > 0) {
+                            application.getString(
+                                io.legado.app.R.string.book_source_check_cancelled,
+                                state.succeededCount,
+                                state.failedCount,
+                                state.cancelledCount,
+                            )
+                        } else {
+                            application.getString(
+                                io.legado.app.R.string.book_source_check_completed,
+                                state.succeededCount,
+                                state.failedCount,
+                            )
+                        }
+                        _effects.tryEmit(BookSourceEffect.ShowSnackbar(message))
                     }
-                    _effects.tryEmit(BookSourceEffect.ShowSnackbar(message))
                 }
                 wasRunning = state.isRunning
             }
@@ -217,7 +231,8 @@ class BookSourceViewModel(
         importState,
         checkGateway.state,
         checkSettingsGateway.settings,
-    ) { state, importing, check, settings ->
+        checkSummary,
+    ) { state, importing, check, settings, summary ->
         state.copy(
             items = state.items.map { item ->
                 item.copy(
@@ -226,12 +241,18 @@ class BookSourceViewModel(
             }
                 .toImmutableList(),
             importState = importing,
-            checkProgress = if (check.isRunning) application.getString(
-                io.legado.app.R.string.progress_show,
-                check.currentSourceName,
-                check.completed,
-                check.total,
-            ) else null,
+            checkProgress = if (check.isRunning) {
+                BookSourceCheckProgressUi(
+                    completed = check.completed,
+                    total = check.total,
+                    succeeded = check.succeededCount,
+                    failed = check.failedCount,
+                    currentSourceName = check.currentSourceName,
+                )
+            } else {
+                null
+            },
+            checkSummary = summary,
             checkOptions = BookSourceCheckOptionsUi(
                 timeoutSeconds = settings.timeoutMillis / 1000,
                 threadCount = settings.threadCount,
@@ -245,7 +266,8 @@ class BookSourceViewModel(
                 checkContent = settings.checkContent,
             ),
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BookSourceUiState())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BookSourceUiState())
 
     fun onIntent(intent: BookSourceIntent) {
         when (intent) {
@@ -316,6 +338,9 @@ class BookSourceViewModel(
             }
 
             BookSourceIntent.CancelCheck -> _effects.tryEmit(BookSourceEffect.CancelCheck)
+            BookSourceIntent.DismissCheckSummary -> checkSummary.value = null
+            BookSourceIntent.DeleteFailedCheckedSources -> deleteFailedCheckedSources()
+            BookSourceIntent.SelectFailedCheckedSources -> selectFailedCheckedSources()
             is BookSourceIntent.Import -> importSources(intent.input)
             is BookSourceIntent.Export -> exportSources(intent.uri, intent.ids)
             is BookSourceIntent.Upload -> uploadSources(intent.ids)
@@ -363,6 +388,32 @@ class BookSourceViewModel(
 
     private fun launch(block: suspend () -> Unit) =
         viewModelScope.launch(Dispatchers.IO) { block() }
+
+    private fun deleteFailedCheckedSources() {
+        val ids = checkSummary.value?.failedIds ?: return
+        checkSummary.value = null
+        if (ids.isEmpty()) return
+        launch {
+            val toDelete = parts(ids)
+            repository.deleteSourceParts(toDelete)
+            selectedIds.update { it - ids }
+            _effects.tryEmit(
+                BookSourceEffect.ShowSnackbar(
+                    application.getString(
+                        io.legado.app.R.string.book_source_check_deleted_invalid,
+                        toDelete.size,
+                    )
+                )
+            )
+        }
+    }
+
+    private fun selectFailedCheckedSources() {
+        val ids = checkSummary.value?.failedIds ?: return
+        checkSummary.value = null
+        if (ids.isEmpty()) return
+        selectedIds.value = ids
+    }
 
     private fun setEnabled(id: String, enabled: Boolean) {
         enabledOverrides.update { it + (id to enabled) }

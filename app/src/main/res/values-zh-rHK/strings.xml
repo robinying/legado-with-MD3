@@ -383,6 +383,11 @@
     <string name="book_source_check_incomplete">校驗失敗：任務未完成</string>
     <string name="book_source_check_item_cancelled">校驗已取消</string>
     <string name="book_source_check_default_keyword">我的</string>
+    <string name="book_source_check_result_title">校驗結果</string>
+    <string name="book_source_check_delete_invalid">刪除失效 (%1$d)</string>
+    <string name="book_source_check_select_invalid">選取失效 (%1$d)</string>
+    <string name="book_source_check_progress_counts">成功 %1$d · 失敗 %2$d</string>
+    <string name="book_source_check_deleted_invalid">已刪除 %1$d 個失效書源</string>
     <string name="book_source_import_success">導入完成</string>
     <string name="book_source_import_failed">導入失敗</string>
     <string name="book_source_invalid_source">不是書源</string>

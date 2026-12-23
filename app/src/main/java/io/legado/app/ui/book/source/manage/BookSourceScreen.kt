@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -65,7 +66,9 @@ import io.legado.app.ui.widget.components.GroupManageBottomSheet
 import io.legado.app.ui.widget.components.SearchBar
 import io.legado.app.ui.widget.components.alert.AppAlertDialog
 import io.legado.app.ui.widget.components.button.ActionChip
+import io.legado.app.ui.widget.components.button.SecondaryButton
 import io.legado.app.ui.widget.components.button.series.SmallPlainButton
+import io.legado.app.ui.widget.components.card.GlassCard
 import io.legado.app.ui.widget.components.card.ReorderableSelectionItem
 import io.legado.app.ui.widget.components.dialog.TextListInputDialog
 import io.legado.app.ui.widget.components.menu.AppAction
@@ -213,19 +216,6 @@ fun BookSourceScreen(
         // 数据源追上顺序，或者条目集合已经变了（删源/过滤）就以数据源为准，避免本地副本卡死
         if (!isDragging && (ruleIds == pendingIds || ruleIds.toSet() != pendingIds.toSet())) {
             dragOrder = null
-        }
-    }
-    val cancelLabel = stringResource(R.string.cancel)
-    LaunchedEffect(state.checkProgress) {
-        val progress = state.checkProgress ?: return@LaunchedEffect
-        val result = snackbarHostState.showSnackbar(
-            message = progress,
-            actionLabel = cancelLabel,
-            withDismissAction = false,
-            duration = androidx.compose.material3.SnackbarDuration.Indefinite,
-        )
-        if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
-            onIntent(BookSourceIntent.CancelCheck)
         }
     }
     val importDocument =
@@ -433,6 +423,46 @@ fun BookSourceScreen(
         dismissText = stringResource(R.string.cancel),
         onDismiss = { deleteIds = null })
 
+    var lastCheckFailedCount by remember { mutableStateOf(0) }
+    state.checkSummary?.failedIds?.size?.let { lastCheckFailedCount = it }
+    AppAlertDialog(
+        data = state.checkSummary,
+        onDismissRequest = { onIntent(BookSourceIntent.DismissCheckSummary) },
+        title = stringResource(R.string.book_source_check_result_title),
+        textProvider = {
+            if (cancelled > 0) {
+                stringResource(
+                    R.string.book_source_check_cancelled,
+                    succeeded,
+                    failed,
+                    cancelled,
+                )
+            } else {
+                stringResource(
+                    R.string.book_source_check_completed,
+                    succeeded,
+                    failed,
+                )
+            }
+        },
+        confirmText = stringResource(
+            R.string.book_source_check_delete_invalid,
+            lastCheckFailedCount,
+        ),
+        onConfirm = { onIntent(BookSourceIntent.DeleteFailedCheckedSources) },
+        dismissText = stringResource(R.string.cancel),
+        onDismiss = { onIntent(BookSourceIntent.DismissCheckSummary) },
+    ) { summary ->
+        SecondaryButton(
+            text = stringResource(
+                R.string.book_source_check_select_invalid,
+                summary.failedIds.size,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+            onClick = { onIntent(BookSourceIntent.SelectFailedCheckedSources) },
+        )
+    }
+
     RuleListScaffold(
         title = stringResource(R.string.book_source),
         subtitle = state.groupFilterName ?: stringResource(R.string.all),
@@ -614,7 +644,8 @@ fun BookSourceScreen(
                 modifier = Modifier.fillMaxSize(),
                 state = listState,
                 contentPadding = adaptiveContentPadding(
-                    top = padding.calculateTopPadding(),
+                    top = padding.calculateTopPadding() +
+                        if (state.checkProgress != null) 108.dp else 0.dp,
                     bottom = padding.calculateBottomPadding() + 120.dp
                 ),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -754,6 +785,20 @@ fun BookSourceScreen(
                     }
                 }
             }
+            state.checkProgress?.let { progress ->
+                BookSourceCheckProgressCard(
+                    progress = progress,
+                    onCancel = { onIntent(BookSourceIntent.CancelCheck) },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(
+                            top = padding.calculateTopPadding() + 8.dp,
+                            start = 16.dp,
+                            end = 16.dp,
+                        ),
+                )
+            }
             if (selectedIds.isNotEmpty()) DraggableSelectionHandler(
                 listState = listState,
                 items = displayedRules,
@@ -764,6 +809,64 @@ fun BookSourceScreen(
                     .fillMaxHeight()
                     .width(60.dp)
                     .align(Alignment.TopStart)
+            )
+        }
+    }
+}
+
+@Composable
+private fun BookSourceCheckProgressCard(
+    progress: BookSourceCheckProgressUi,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val fraction = if (progress.total > 0) {
+        (progress.completed.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    GlassCard(modifier = modifier) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    AppText(
+                        text = progress.currentSourceName.ifBlank {
+                            stringResource(R.string.check_book_source)
+                        },
+                        style = LegadoTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    AppText(
+                        text = "${progress.completed}/${progress.total} · " + stringResource(
+                            R.string.book_source_check_progress_counts,
+                            progress.succeeded,
+                            progress.failed,
+                        ),
+                        style = LegadoTheme.typography.bodySmall,
+                        color = LegadoTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                ActionChip(
+                    label = stringResource(R.string.cancel),
+                    onClick = onCancel,
+                )
+            }
+            LinearProgressIndicator(
+                progress = { fraction },
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }

@@ -44,6 +44,24 @@ data class BookSourceCheckOptionsUi(
     val checkContent: Boolean = true,
 )
 
+@Immutable
+data class BookSourceCheckProgressUi(
+    val completed: Int,
+    val total: Int,
+    val succeeded: Int,
+    val failed: Int,
+    val currentSourceName: String,
+)
+
+@Immutable
+data class BookSourceCheckSummaryUi(
+    val total: Int,
+    val succeeded: Int,
+    val failed: Int,
+    val cancelled: Int,
+    val failedIds: ImmutableSet<String>,
+)
+
 @Stable
 data class BookSourceUiState(
     override val items: ImmutableList<BookSourceItemUi> = persistentListOf(),
@@ -56,7 +74,8 @@ data class BookSourceUiState(
     val sortAscending: Boolean = true,
     val groupByDomain: Boolean = false,
     val importState: BaseImportUiState<BookSource> = BaseImportUiState.Idle,
-    val checkProgress: String? = null,
+    val checkProgress: BookSourceCheckProgressUi? = null,
+    val checkSummary: BookSourceCheckSummaryUi? = null,
     val checkOptions: BookSourceCheckOptionsUi = BookSourceCheckOptionsUi(),
     val interaction: InteractionState = InteractionState(isLoading = true),
 ) : ListUiState<BookSourceItemUi> {
@@ -99,6 +118,9 @@ sealed interface BookSourceIntent {
 
     data class UpdateCheckOptions(val options: BookSourceCheckOptionsUi) : BookSourceIntent
     data object CancelCheck : BookSourceIntent
+    data object DismissCheckSummary : BookSourceIntent
+    data object DeleteFailedCheckedSources : BookSourceIntent
+    data object SelectFailedCheckedSources : BookSourceIntent
     /**
      * 导入书源。[input] 支持三种形态：书源 JSON 文本、在线地址（http/https）、
      * 本地文件 URI（content://、file://）。

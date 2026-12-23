@@ -89,8 +89,15 @@ class BookSourceCheckService : BaseService() {
     override fun onCreate() {
         super.onCreate()
         lifecycleScope.launch {
+            var lastNotifyAt = 0L
             checkGateway.state.collectLatest { state ->
                 if (state.isRunning) {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val shouldNotify = state.completed == 0 ||
+                        state.completed >= state.total ||
+                        now - lastNotifyAt >= 300L
+                    if (!shouldNotify) return@collectLatest
+                    lastNotifyAt = now
                     notificationBuilder
                         .setContentText(
                             getString(

@@ -1,13 +1,20 @@
 package io.legado.app.data.repository
 
 import io.legado.app.data.entities.BookSource
+import io.legado.app.domain.gateway.BookSourceCheckFailure
+import io.legado.app.domain.gateway.BookSourceCheckResult
+import io.legado.app.domain.gateway.BookSourceCheckState
+import io.legado.app.domain.gateway.BookSourceCheckStatus
 import io.legado.app.domain.gateway.CheckSourceSettings
 import io.legado.app.exception.ContentEmptyException
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.exception.TocEmptyException
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -138,5 +145,75 @@ class BookSourceCheckRuleTest {
         val normalized = settings.normalized()
         assertFalse(normalized.quickMode)
         assertFalse(normalized.checkDomain)
+    }
+
+    @Test
+    fun `runBounded strictly bounds in-flight suspending tasks and avoids queued timeout`() =
+        runBlocking {
+            val concurrency = 2
+            val total = 12
+            val active = AtomicInteger(0)
+            val maxActive = AtomicInteger(0)
+            val completed = AtomicInteger(0)
+            val dispatcher = Executors.newFixedThreadPool(concurrency).asCoroutineDispatcher()
+            try {
+                runBounded(
+                    items = (1..total).toList(),
+                    concurrency = concurrency,
+                    dispatcher = dispatcher,
+                ) {
+                    val current = active.incrementAndGet()
+                    maxActive.accumulateAndGet(current, ::maxOf)
+                    try {
+                        // 每个任务仅需 30ms，超时 150ms；若并发未受限且全部排队，总耗时 180ms+ 会导致后续任务超时
+                        withTimeout(150L) {
+                            delay(30L)
+                        }
+                        completed.incrementAndGet()
+                    } finally {
+                        active.decrementAndGet()
+                    }
+                }
+            } finally {
+                dispatcher.close()
+            }
+            assertEquals(total, completed.get())
+            assertTrue(
+                "Expected max in-flight <= $concurrency, actual=${maxActive.get()}",
+                maxActive.get() <= concurrency,
+            )
+        }
+
+    @Test
+    fun `failedSourceIds returns only deletable failed sources`() {
+        val state = BookSourceCheckState(
+            isRunning = false,
+            total = 5,
+            completed = 5,
+            results = mapOf(
+                "https://ok.example" to BookSourceCheckResult(BookSourceCheckStatus.Succeeded),
+                "https://timeout.example" to BookSourceCheckResult(
+                    BookSourceCheckStatus.Failed,
+                    BookSourceCheckFailure.CheckFailed,
+                    "校验超时",
+                ),
+                "https://savefail.example" to BookSourceCheckResult(
+                    BookSourceCheckStatus.Failed,
+                    BookSourceCheckFailure.SaveFailed,
+                    "db",
+                ),
+                "https://missing.example" to BookSourceCheckResult(
+                    BookSourceCheckStatus.Failed,
+                    BookSourceCheckFailure.SourceMissing,
+                ),
+                "https://cancelled.example" to BookSourceCheckResult(
+                    BookSourceCheckStatus.Cancelled
+                ),
+            ),
+        )
+        assertEquals(
+            setOf("https://timeout.example", "https://savefail.example"),
+            state.failedSourceIds,
+        )
     }
 }

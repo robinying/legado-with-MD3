@@ -487,6 +487,11 @@
     <string name="book_source_check_incomplete">Check failed: task did not finish</string>
     <string name="book_source_check_item_cancelled">Check cancelled</string>
     <string name="book_source_check_default_keyword">My</string>
+    <string name="book_source_check_result_title">Check Result</string>
+    <string name="book_source_check_delete_invalid">Delete invalid (%1$d)</string>
+    <string name="book_source_check_select_invalid">Select invalid (%1$d)</string>
+    <string name="book_source_check_progress_counts">Succeeded %1$d · Failed %2$d</string>
+    <string name="book_source_check_deleted_invalid">Deleted %1$d invalid book sources</string>
     <string name="book_source_import_success">Import completed</string>
     <string name="book_source_import_failed">Import failed</string>
     <string name="book_source_invalid_source">Not a book source</string>

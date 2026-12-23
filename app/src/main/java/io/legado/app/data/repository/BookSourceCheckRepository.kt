@@ -16,15 +16,18 @@ import io.legado.app.exception.NoStackTraceException
 import io.legado.app.exception.TocEmptyException
 import io.legado.app.help.source.exploreKinds
 import io.legado.app.model.webBook.WebBook
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeout
 import org.mozilla.javascript.WrappedException
@@ -55,22 +58,24 @@ class BookSourceCheckRepository(
             .asCoroutineDispatcher()
         var completedNormally = false
         try {
-            coroutineScope {
-                sourceIds.map { id ->
-                    async(dispatcher) {
-                        runCatching { checkOne(id, keyword, settings) }
-                            .onFailure { error ->
-                                coroutineContext.ensureActive()
-                                updateResult(
-                                    id = id,
-                                    name = "",
-                                    status = BookSourceCheckStatus.Failed,
-                                    failure = BookSourceCheckFailure.CheckFailed,
-                                    detail = error.displayMessage(),
-                                )
-                            }
+            // 固定数量 worker 消费队列，真正限制同时在途的挂起协程数，
+            // 避免排队书源提前进入 withTimeout 导致批量误报「校验超时」。
+            runBounded(
+                items = sourceIds,
+                concurrency = settings.threadCount,
+                dispatcher = dispatcher,
+            ) { id ->
+                runCatching { checkOne(id, keyword, settings) }
+                    .onFailure { error ->
+                        coroutineContext.ensureActive()
+                        updateResult(
+                            id = id,
+                            name = "",
+                            status = BookSourceCheckStatus.Failed,
+                            failure = BookSourceCheckFailure.CheckFailed,
+                            detail = error.displayMessage(),
+                        )
                     }
-                }.awaitAll()
             }
             completedNormally = true
         } finally {
@@ -174,9 +179,14 @@ class BookSourceCheckRepository(
                 status.isTerminal -> state.completed + 1
                 else -> state.completed
             }
+            val nextName = when {
+                name.isBlank() -> state.currentSourceName
+                status.isTerminal || state.currentSourceName.isBlank() -> name
+                else -> state.currentSourceName
+            }
             state.copy(
                 completed = completed,
-                currentSourceName = name.ifBlank { state.currentSourceName },
+                currentSourceName = nextName,
                 results = state.results + (
                     id to BookSourceCheckResult(status, failure, detail)
                     ),
@@ -384,3 +394,30 @@ internal fun bookFailureGroup(type: String, error: Throwable): String? = when (e
 private fun Throwable?.displayMessage(): String? =
     this?.localizedMessage?.takeIf { it.isNotBlank() }
         ?: this?.javaClass?.simpleName?.takeIf { it.isNotBlank() }
+
+/**
+ * 以固定数量的 worker 协程并发消费 [items]，严格限制同一时刻在途的挂起任务数。
+ */
+internal suspend fun <T> runBounded(
+    items: Iterable<T>,
+    concurrency: Int,
+    dispatcher: CoroutineDispatcher,
+    block: suspend (T) -> Unit,
+) = coroutineScope {
+    val queue = Channel<T>(Channel.UNLIMITED)
+    var count = 0
+    for (item in items) {
+        queue.trySend(item)
+        count++
+    }
+    queue.close()
+    val workerCount = concurrency.coerceAtLeast(1).coerceAtMost(count)
+    if (workerCount == 0) return@coroutineScope
+    repeat(workerCount) {
+        launch(dispatcher) {
+            for (item in queue) {
+                block(item)
+            }
+        }
+    }
+}

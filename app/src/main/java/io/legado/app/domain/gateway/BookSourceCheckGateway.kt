@@ -38,6 +38,14 @@ data class BookSourceCheckState(
 
     val cancelledCount: Int
         get() = results.values.count { it.status == BookSourceCheckStatus.Cancelled }
+
+    val failedSourceIds: Set<String>
+        get() = results.entries.mapNotNullTo(LinkedHashSet()) { (id, result) ->
+            id.takeIf {
+                result.status == BookSourceCheckStatus.Failed &&
+                    result.failure != BookSourceCheckFailure.SourceMissing
+            }
+        }
 }
 
 interface BookSourceCheckGateway {

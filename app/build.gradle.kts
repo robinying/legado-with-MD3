@@ -126,6 +126,9 @@ android {
 
     buildTypes {
         getByName("release") {
+            providers.gradleProperty("releaseAppIdSuffix").orNull?.let {
+                applicationIdSuffix = it
+            }
             if (project.hasProperty("RELEASE_STORE_FILE")) {
                 signingConfig = signingConfigs.getByName("myConfig")
             }
