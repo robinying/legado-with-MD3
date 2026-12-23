@@ -39,7 +39,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
@@ -178,6 +180,8 @@ fun BookCoverImage(
             isUsingDefaultCover ||
                 (showLoadingPlaceholder && showLoadingDefault)
         )
+    val coverShowsText = (if (isNight) coverSettings.showNameDark else coverSettings.showName) &&
+        !name.isNullOrBlank()
     var loadedDefaultImage by remember(randomPath) { mutableStateOf<Image?>(null) }
     Box(
         modifier = modifier.then(
@@ -219,7 +223,7 @@ fun BookCoverImage(
         if (showDefaultIcon) {
             if (builtInFallback != null) {
                 builtInFallback()
-            } else {
+            } else if (!coverShowsText) {
                 Icon(
                     Icons.Default.Book,
                     contentDescription = null,
@@ -357,6 +361,18 @@ fun CoilBookCover(
         }
     }
 
+    val isEInkTheme = LocalAppUiConfiguration.current.appShell.eInkGlobalMode
+    val defaultPalette = remember(name, author, path, isNight) {
+        defaultCoverPaletteFor(
+            seed = name?.trim()?.takeIf { it.isNotEmpty() }
+                ?: author?.trim()?.takeIf { it.isNotEmpty() }
+                ?: path,
+            isNight = isNight,
+        )
+    }
+    val showBuiltInMorandiBackdrop =
+        !hasCustomDefault && !isOnlineCoverLoaded && builtInFallback == null
+
     val shape = rememberSharedCoverTransitionShape(
         sharedCoverKey = sharedCoverKey,
         radius = radius,
@@ -415,12 +431,26 @@ fun CoilBookCover(
             )
             .background(
                 if (!hasCustomDefault && !isOnlineCoverLoaded) {
-                    LegadoTheme.colorScheme.surfaceContainerLow
+                    if (isEInkTheme || builtInFallback != null) {
+                        LegadoTheme.colorScheme.surfaceContainerLow
+                    } else {
+                        defaultPalette.topStart
+                    }
                 } else Color.Transparent,
                 shape
             )
             .clip(shape)
     ) {
+        if (showBuiltInMorandiBackdrop) {
+            DefaultCoverBackdrop(
+                palette = defaultPalette,
+                isEInkTheme = isEInkTheme,
+                borderColor = LegadoTheme.colorScheme.outlineVariant,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(contentBlurModifier),
+            )
+        }
         BookCoverImage(
             name = name,
             author = author,
@@ -467,7 +497,12 @@ fun CoilBookCover(
                 CoverTextOverlay(
                     name = name,
                     author = author,
-                    isNight = isNight
+                    isNight = isNight,
+                    overrideDefaultTextColor = if (showBuiltInMorandiBackdrop && !isEInkTheme) {
+                        defaultPalette.textColor
+                    } else {
+                        null
+                    },
                 )
             }
         }
@@ -550,11 +585,350 @@ private fun isLatinBasedText(text: String?): Boolean {
     return latinRatio > 0.3f
 }
 
+internal data class CoverCharDraw(
+    val text: String,
+    val x: Float,
+    val y: Float,
+)
+
+/**
+ * 按 Unicode 码点拆分字符串，避免生僻字或 emoji 代理对在竖排逐字绘制时被撕裂。
+ */
+internal fun String.toCodePointStrings(): List<String> {
+    if (isEmpty()) return emptyList()
+    val result = ArrayList<String>(length)
+    var index = 0
+    while (index < length) {
+        val cp = codePointAt(index)
+        val count = Character.charCount(cp)
+        result.add(substring(index, index + count))
+        index += count
+    }
+    return result
+}
+
+/**
+ * 竖排书名排版：
+ * - 所有列统一顶部基线对齐；
+ * - 根据可用宽度限制最大列数，避免长书名覆盖右侧作者或溢出封面；
+ * - 超出容量时在末尾替换为省略号 `…`。
+ */
+internal fun layoutVerticalTitleChars(
+    chars: List<String>,
+    leftX: Float,
+    maxRightX: Float,
+    topBaselineY: Float,
+    bottomLimitY: Float,
+    charHeight: Float,
+    columnStep: Float,
+): List<CoverCharDraw> {
+    if (chars.isEmpty() || charHeight <= 0f || columnStep <= 0f || bottomLimitY < topBaselineY) {
+        return emptyList()
+    }
+    val maxRowsPerCol = (((bottomLimitY - topBaselineY) / charHeight).toInt() + 1).coerceAtLeast(1)
+    val maxCols = (((maxRightX - leftX) / columnStep).toInt() + 1).coerceAtLeast(1)
+    val maxTotal = maxRowsPerCol * maxCols
+    val displayChars = if (chars.size > maxTotal) {
+        if (maxTotal == 1) listOf("…") else chars.take(maxTotal - 1) + "…"
+    } else {
+        chars
+    }
+    return displayChars.mapIndexed { idx, text ->
+        val col = idx / maxRowsPerCol
+        val row = idx % maxRowsPerCol
+        CoverCharDraw(
+            text = text,
+            x = leftX + col * columnStep,
+            y = topBaselineY + row * charHeight,
+        )
+    }
+}
+
+/**
+ * 竖排作者排版：底部对齐并限制在安全区内，超长时末尾替换为 `…`。
+ */
+internal fun layoutVerticalAuthorChars(
+    chars: List<String>,
+    x: Float,
+    topBaselineY: Float,
+    bottomBaselineY: Float,
+    charHeight: Float,
+): List<CoverCharDraw> {
+    if (chars.isEmpty() || charHeight <= 0f || bottomBaselineY < topBaselineY) {
+        return emptyList()
+    }
+    val maxRows = (((bottomBaselineY - topBaselineY) / charHeight).toInt() + 1).coerceAtLeast(1)
+    val displayChars = if (chars.size > maxRows) {
+        if (maxRows == 1) listOf("…") else chars.take(maxRows - 1) + "…"
+    } else {
+        chars
+    }
+    val startY = (bottomBaselineY - (displayChars.size - 1) * charHeight)
+        .coerceAtLeast(topBaselineY)
+    return displayChars.mapIndexed { idx, text ->
+        CoverCharDraw(
+            text = text,
+            x = x,
+            y = startY + idx * charHeight,
+        )
+    }
+}
+
+internal data class DefaultCoverPalette(
+    val topStart: Color,
+    val bottomEnd: Color,
+    val spineBand: Color,
+    val spineCrease: Color,
+    val spineHighlight: Color,
+    val accentLine: Color,
+    val textColor: Color,
+)
+
+private val LightDefaultCoverPalettes = listOf(
+    // 暖羊皮纸
+    DefaultCoverPalette(
+        topStart = Color(0xFFF6F0E4),
+        bottomEnd = Color(0xFFE7DBC6),
+        spineBand = Color(0x146B5335),
+        spineCrease = Color(0x226B5335),
+        spineHighlight = Color(0x55FFFFFF),
+        accentLine = Color(0x336B5335),
+        textColor = Color(0xFF473828),
+    ),
+    // 鼠尾草绿
+    DefaultCoverPalette(
+        topStart = Color(0xFFE9F0EA),
+        bottomEnd = Color(0xFFD3E1D6),
+        spineBand = Color(0x142E4B37),
+        spineCrease = Color(0x222E4B37),
+        spineHighlight = Color(0x55FFFFFF),
+        accentLine = Color(0x332E4B37),
+        textColor = Color(0xFF2B4333),
+    ),
+    // 雾霾蓝
+    DefaultCoverPalette(
+        topStart = Color(0xFFE8EEF5),
+        bottomEnd = Color(0xFFCFDCE9),
+        spineBand = Color(0x14293F57),
+        spineCrease = Color(0x22293F57),
+        spineHighlight = Color(0x55FFFFFF),
+        accentLine = Color(0x33293F57),
+        textColor = Color(0xFF273C52),
+    ),
+    // 淡陶土
+    DefaultCoverPalette(
+        topStart = Color(0xFFF5EAE4),
+        bottomEnd = Color(0xFFE5D0C6),
+        spineBand = Color(0x145E362B),
+        spineCrease = Color(0x225E362B),
+        spineHighlight = Color(0x55FFFFFF),
+        accentLine = Color(0x335E362B),
+        textColor = Color(0xFF543329),
+    ),
+    // 烟灰紫
+    DefaultCoverPalette(
+        topStart = Color(0xFFEEEAF4),
+        bottomEnd = Color(0xFFDBD3E8),
+        spineBand = Color(0x143F3357),
+        spineCrease = Color(0x223F3357),
+        spineHighlight = Color(0x55FFFFFF),
+        accentLine = Color(0x333F3357),
+        textColor = Color(0xFF3C3152),
+    ),
+    // 青瓷灰
+    DefaultCoverPalette(
+        topStart = Color(0xFFE6F0F0),
+        bottomEnd = Color(0xFFCEE1E1),
+        spineBand = Color(0x1424474A),
+        spineCrease = Color(0x2224474A),
+        spineHighlight = Color(0x55FFFFFF),
+        accentLine = Color(0x3324474A),
+        textColor = Color(0xFF244346),
+    ),
+    // 暖杏米
+    DefaultCoverPalette(
+        topStart = Color(0xFFF6EDE2),
+        bottomEnd = Color(0xFFE9D8C1),
+        spineBand = Color(0x145B4124),
+        spineCrease = Color(0x225B4124),
+        spineHighlight = Color(0x55FFFFFF),
+        accentLine = Color(0x335B4124),
+        textColor = Color(0xFF4F3921),
+    ),
+    // 浅藕荷
+    DefaultCoverPalette(
+        topStart = Color(0xFFF3E8EC),
+        bottomEnd = Color(0xFFE3D0D6),
+        spineBand = Color(0x1457313D),
+        spineCrease = Color(0x2257313D),
+        spineHighlight = Color(0x55FFFFFF),
+        accentLine = Color(0x3357313D),
+        textColor = Color(0xFF4F2E39),
+    ),
+)
+
+private val DarkDefaultCoverPalettes = listOf(
+    // 深胡桃
+    DefaultCoverPalette(
+        topStart = Color(0xFF312A24),
+        bottomEnd = Color(0xFF211C18),
+        spineBand = Color(0x38000000),
+        spineCrease = Color(0x55000000),
+        spineHighlight = Color(0x18FFFFFF),
+        accentLine = Color(0x33E8DFD1),
+        textColor = Color(0xFFE8DFD1),
+    ),
+    // 深松绿
+    DefaultCoverPalette(
+        topStart = Color(0xFF233028),
+        bottomEnd = Color(0xFF17211B),
+        spineBand = Color(0x38000000),
+        spineCrease = Color(0x55000000),
+        spineHighlight = Color(0x18FFFFFF),
+        accentLine = Color(0x33D7E6DB),
+        textColor = Color(0xFFD7E6DB),
+    ),
+    // 深靛蓝
+    DefaultCoverPalette(
+        topStart = Color(0xFF232C38),
+        bottomEnd = Color(0xFF171E27),
+        spineBand = Color(0x38000000),
+        spineCrease = Color(0x55000000),
+        spineHighlight = Color(0x18FFFFFF),
+        accentLine = Color(0x33D6E2EE),
+        textColor = Color(0xFFD6E2EE),
+    ),
+    // 深赤陶
+    DefaultCoverPalette(
+        topStart = Color(0xFF352622),
+        bottomEnd = Color(0xFF241916),
+        spineBand = Color(0x38000000),
+        spineCrease = Color(0x55000000),
+        spineHighlight = Color(0x18FFFFFF),
+        accentLine = Color(0x33EDDCD5),
+        textColor = Color(0xFFEDDCD5),
+    ),
+    // 深暮紫
+    DefaultCoverPalette(
+        topStart = Color(0xFF2B2637),
+        bottomEnd = Color(0xFF1D1926),
+        spineBand = Color(0x38000000),
+        spineCrease = Color(0x55000000),
+        spineHighlight = Color(0x18FFFFFF),
+        accentLine = Color(0x33E0DAF0),
+        textColor = Color(0xFFE0DAF0),
+    ),
+    // 深黛青
+    DefaultCoverPalette(
+        topStart = Color(0xFF203032),
+        bottomEnd = Color(0xFF152123),
+        spineBand = Color(0x38000000),
+        spineCrease = Color(0x55000000),
+        spineHighlight = Color(0x18FFFFFF),
+        accentLine = Color(0x33D2E6E6),
+        textColor = Color(0xFFD2E6E6),
+    ),
+    // 深琥珀
+    DefaultCoverPalette(
+        topStart = Color(0xFF322B20),
+        bottomEnd = Color(0xFF221C15),
+        spineBand = Color(0x38000000),
+        spineCrease = Color(0x55000000),
+        spineHighlight = Color(0x18FFFFFF),
+        accentLine = Color(0x33EBE0CE),
+        textColor = Color(0xFFEBE0CE),
+    ),
+    // 深绛褐
+    DefaultCoverPalette(
+        topStart = Color(0xFF33242B),
+        bottomEnd = Color(0xFF22181C),
+        spineBand = Color(0x38000000),
+        spineCrease = Color(0x55000000),
+        spineHighlight = Color(0x18FFFFFF),
+        accentLine = Color(0x33EBD8DF),
+        textColor = Color(0xFFEBD8DF),
+    ),
+)
+
+internal fun defaultCoverPaletteFor(
+    seed: String?,
+    isNight: Boolean,
+): DefaultCoverPalette {
+    val palettes = if (isNight) DarkDefaultCoverPalettes else LightDefaultCoverPalettes
+    val index = if (seed.isNullOrEmpty()) 0 else (seed.hashCode() and Int.MAX_VALUE) % palettes.size
+    return palettes[index]
+}
+
+@Composable
+private fun DefaultCoverBackdrop(
+    palette: DefaultCoverPalette,
+    isEInkTheme: Boolean,
+    borderColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            if (w <= 0f || h <= 0f) {
+                return@drawWithCache onDrawBehind { }
+            }
+            val spineX = (w * 0.085f).coerceAtLeast(3.dp.toPx())
+            val strokePx = 1.dp.toPx().coerceAtLeast(1f)
+            val gradient = Brush.linearGradient(
+                colors = listOf(palette.topStart, palette.bottomEnd),
+                start = Offset.Zero,
+                end = Offset(w, h),
+            )
+            onDrawBehind {
+                if (isEInkTheme) {
+                    drawLine(
+                        color = borderColor,
+                        start = Offset(spineX, 0f),
+                        end = Offset(spineX, h),
+                        strokeWidth = strokePx,
+                    )
+                } else {
+                    drawRect(brush = gradient)
+                    // 左侧书脊色带与折痕光影双线
+                    drawRect(
+                        color = palette.spineBand,
+                        topLeft = Offset.Zero,
+                        size = Size(spineX, h),
+                    )
+                    drawLine(
+                        color = palette.spineCrease,
+                        start = Offset(spineX, 0f),
+                        end = Offset(spineX, h),
+                        strokeWidth = strokePx,
+                    )
+                    drawLine(
+                        color = palette.spineHighlight,
+                        start = Offset(spineX + strokePx, 0f),
+                        end = Offset(spineX + strokePx, h),
+                        strokeWidth = strokePx,
+                    )
+                    // 底部极细装帧装饰线
+                    val lineY = h * 0.925f
+                    val marginX = w * 0.14f
+                    drawLine(
+                        color = palette.accentLine,
+                        start = Offset(spineX + marginX * 0.6f, lineY),
+                        end = Offset(w - marginX * 0.6f, lineY),
+                        strokeWidth = strokePx * 0.8f,
+                    )
+                }
+            }
+        }
+    )
+}
+
 @Composable
 private fun CoverTextOverlay(
     name: String?,
     author: String?,
-    isNight: Boolean
+    isNight: Boolean,
+    overrideDefaultTextColor: Color? = null,
 ) {
     val coverSettings = LocalAppUiConfiguration.current.cover
     val showName = if (isNight) coverSettings.showNameDark else coverSettings.showName
@@ -563,7 +937,7 @@ private fun CoverTextOverlay(
 
     if (!showName && !showAuthor) return
 
-    val secondaryColor = MaterialTheme.colorScheme.secondary.toArgb()
+    val secondaryColor = (overrideDefaultTextColor ?: MaterialTheme.colorScheme.secondary).toArgb()
     val textColor = if (coverSettings.useDefaultColor) {
         secondaryColor
     } else {
@@ -572,8 +946,10 @@ private fun CoverTextOverlay(
     val shadowColor =
         if (isNight) coverSettings.shadowColorDark else coverSettings.shadowColor
     val configIsHorizontal = coverSettings.infoOrientation == "1"
+    val cleanName = name?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanAuthor = author?.trim()?.takeIf { it.isNotEmpty() }
     // If text contains Latin letters, force horizontal layout
-    val isHorizontal = configIsHorizontal || isLatinBasedText(name)
+    val isHorizontal = configIsHorizontal || isLatinBasedText(cleanName)
 
     // Paints, StaticLayout and per-character positions are built in the cache block so they are
     // rebuilt only when the size or the settings above change, not on every draw pass.
@@ -587,12 +963,28 @@ private fun CoverTextOverlay(
                     return@drawWithCache onDrawBehind { }
                 }
 
-                val namePaint = if (showName && !name.isNullOrBlank()) {
+                val nameChars = if (showName && cleanName != null) {
+                    cleanName.toCodePointStrings()
+                } else {
+                    emptyList()
+                }
+                val authorChars = if (showAuthor && cleanAuthor != null) {
+                    cleanAuthor.toCodePointStrings()
+                } else {
+                    emptyList()
+                }
+                val adaptiveNameSize = when {
+                    nameChars.size <= 6 -> viewWidth / 7.5f
+                    nameChars.size <= 14 -> viewWidth / 8.5f
+                    else -> viewWidth / 9.8f
+                }
+
+                val namePaint = if (nameChars.isNotEmpty()) {
                     Paint().apply {
                         isAntiAlias = true
                         textAlign = Paint.Align.CENTER
                         typeface = Typeface.DEFAULT_BOLD
-                        textSize = viewWidth / 8f
+                        textSize = adaptiveNameSize
                         color = textColor
                         if (coverSettings.showShadow) {
                             setShadowLayer(4f, 2f, 2f, shadowColor)
@@ -600,20 +992,21 @@ private fun CoverTextOverlay(
                     }
                 } else null
 
-                val nameMaxWidth = (viewWidth * 0.8f).toInt().coerceAtLeast(1)
+                val nameMaxWidth = (viewWidth * 0.78f).toInt().coerceAtLeast(1)
                 val nameTextPaint = if (namePaint != null && isHorizontal) {
                     TextPaint(namePaint).apply { textAlign = Paint.Align.LEFT }
                 } else null
-                val nameLayout = if (nameTextPaint != null && name != null) {
+                val nameLayout = if (nameTextPaint != null && cleanName != null) {
                     StaticLayout.Builder
-                        .obtain(name, 0, name.length, nameTextPaint, nameMaxWidth)
+                        .obtain(cleanName, 0, cleanName.length, nameTextPaint, nameMaxWidth)
                         .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                        .setLineSpacing(0f, 1.15f)
                         .setMaxLines(3)
                         .setEllipsize(TextUtils.TruncateAt.END)
                         .build()
                 } else null
                 val nameLayoutX = (viewWidth - nameMaxWidth) / 2f
-                val nameLayoutY = viewHeight * 0.08f
+                val nameLayoutY = viewHeight * 0.14f
 
                 val nameStrokePaint =
                     if (namePaint != null && !isHorizontal && coverSettings.showStroke) {
@@ -624,22 +1017,29 @@ private fun CoverTextOverlay(
                             clearShadowLayer()
                         }
                     } else null
-                val nameCharDraws = if (namePaint != null && name != null && !isHorizontal) {
-                    val charHeight = namePaint.fontMetrics.let { it.bottom - it.top }
-                    var startX = viewWidth * 0.16f
-                    var startY = viewHeight * 0.16f
-                    name.map { char ->
-                        val draw = Triple(char.toString(), startX, startY)
-                        startY += charHeight
-                        if (startY > viewHeight * 0.8f) {
-                            startX += namePaint.textSize * 1.2f
-                            startY = viewHeight * 0.2f
-                        }
-                        draw
+                val nameCharDraws = if (namePaint != null && !isHorizontal) {
+                    val metrics = namePaint.fontMetrics
+                    val charHeight = (metrics.bottom - metrics.top) * 1.04f
+                    val topBaselineY = viewHeight * 0.14f - metrics.top
+                    val bottomLimitY = viewHeight * 0.86f
+                    val leftX = viewWidth * 0.18f
+                    val maxRightX = if (authorChars.isNotEmpty()) {
+                        viewWidth * 0.70f
+                    } else {
+                        viewWidth * 0.84f
                     }
+                    layoutVerticalTitleChars(
+                        chars = nameChars,
+                        leftX = leftX,
+                        maxRightX = maxRightX,
+                        topBaselineY = topBaselineY,
+                        bottomLimitY = bottomLimitY,
+                        charHeight = charHeight,
+                        columnStep = namePaint.textSize * 1.24f,
+                    )
                 } else emptyList()
 
-                val authorPaint = if (showAuthor && !author.isNullOrBlank()) {
+                val authorPaint = if (authorChars.isNotEmpty()) {
                     Paint().apply {
                         isAntiAlias = true
                         textAlign = Paint.Align.CENTER
@@ -651,16 +1051,16 @@ private fun CoverTextOverlay(
                     }
                 } else null
 
-                val authorText = if (authorPaint != null && author != null && isHorizontal) {
+                val authorText = if (authorPaint != null && cleanAuthor != null && isHorizontal) {
                     TextUtils.ellipsize(
-                        author,
+                        cleanAuthor,
                         TextPaint(authorPaint),
-                        viewWidth * 0.9f,
+                        viewWidth * 0.82f,
                         TextUtils.TruncateAt.END
                     ).toString()
                 } else null
                 val authorStrokePaint =
-                    if (authorPaint != null && isHorizontal && coverSettings.showStroke) {
+                    if (authorPaint != null && coverSettings.showStroke) {
                         Paint(authorPaint).apply {
                             color = Color.White.toArgb()
                             style = Paint.Style.STROKE
@@ -668,16 +1068,16 @@ private fun CoverTextOverlay(
                             clearShadowLayer()
                         }
                     } else null
-                val authorCharDraws = if (authorPaint != null && author != null && !isHorizontal) {
-                    val charHeight = authorPaint.fontMetrics.let { it.bottom - it.top }
-                    val startX = viewWidth * 0.84f
-                    var startY = (viewHeight * 0.16f - (author.length * charHeight))
-                        .coerceAtLeast(viewHeight * 0.2f)
-                    author.map { char ->
-                        val draw = Triple(char.toString(), startX, startY)
-                        startY += charHeight
-                        draw
-                    }
+                val authorCharDraws = if (authorPaint != null && !isHorizontal) {
+                    val metrics = authorPaint.fontMetrics
+                    val charHeight = (metrics.bottom - metrics.top) * 1.04f
+                    layoutVerticalAuthorChars(
+                        chars = authorChars,
+                        x = viewWidth * 0.85f,
+                        topBaselineY = viewHeight * 0.16f - metrics.top,
+                        bottomBaselineY = viewHeight * 0.88f,
+                        charHeight = charHeight,
+                    )
                 } else emptyList()
 
                 onDrawBehind {
@@ -703,11 +1103,11 @@ private fun CoverTextOverlay(
                                 nameLayout.draw(this)
                             }
                         } else if (namePaint != null) {
-                            nameCharDraws.forEach { (text, x, y) ->
+                            nameCharDraws.forEach { draw ->
                                 if (nameStrokePaint != null) {
-                                    nativeCanvas.drawText(text, x, y, nameStrokePaint)
+                                    nativeCanvas.drawText(draw.text, draw.x, draw.y, nameStrokePaint)
                                 }
-                                nativeCanvas.drawText(text, x, y, namePaint)
+                                nativeCanvas.drawText(draw.text, draw.x, draw.y, namePaint)
                             }
                         }
 
@@ -716,20 +1116,28 @@ private fun CoverTextOverlay(
                                 if (authorStrokePaint != null) {
                                     nativeCanvas.drawText(
                                         authorText,
-                                        viewWidth / 2,
-                                        viewHeight * 0.75f,
+                                        viewWidth / 2f,
+                                        viewHeight * 0.84f,
                                         authorStrokePaint
                                     )
                                 }
                                 nativeCanvas.drawText(
                                     authorText,
-                                    viewWidth / 2,
-                                    viewHeight * 0.75f,
+                                    viewWidth / 2f,
+                                    viewHeight * 0.84f,
                                     authorPaint
                                 )
                             } else {
-                                authorCharDraws.forEach { (text, x, y) ->
-                                    nativeCanvas.drawText(text, x, y, authorPaint)
+                                authorCharDraws.forEach { draw ->
+                                    if (authorStrokePaint != null) {
+                                        nativeCanvas.drawText(
+                                            draw.text,
+                                            draw.x,
+                                            draw.y,
+                                            authorStrokePaint
+                                        )
+                                    }
+                                    nativeCanvas.drawText(draw.text, draw.x, draw.y, authorPaint)
                                 }
                             }
                         }

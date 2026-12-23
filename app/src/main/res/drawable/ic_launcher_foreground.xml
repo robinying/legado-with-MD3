@@ -1,38 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
-    android:viewportWidth="370"
-    android:viewportHeight="370">
-    <group
-        android:scaleX="0.5011111"
-        android:scaleY="0.5011111"
-        android:translateX="92.29444"
-        android:translateY="92.29444">
-        <path
-            android:fillColor="#EAEAEA"
-            android:pathData="M185,185m-155,0a155,155 0,1 1,310 0a155,155 0,1 1,-310 0" />
-        <path
-            android:fillColor="#656688"
-            android:pathData="M282.03,102.39C255.76,125.1 231.53,164.6 228.16,170.19C227.9,170.63 227.82,171.11 227.95,171.6C233,190.65 270.65,236.1 288.9,256.43C289.48,257.08 290.39,257.25 291.18,256.9L310.69,248.17C311.4,247.85 311.86,247.13 311.87,246.35C312.84,165.86 297.04,120.01 290.34,104.26C288.9,100.89 284.8,99.99 282.03,102.39Z" />
-        <path
-            android:fillColor="#656688"
-            android:pathData="M76.9,225.49C70.96,199.23 62.48,141.34 71.93,110.92C72.84,107.99 75.98,106.56 78.89,107.54C92.9,112.25 133.46,126.86 172.04,150.18C172.04,150.18 202.32,146.09 234.97,157.66C235.65,157.9 236.39,157.79 236.98,157.37C244.43,152.05 296.56,121.77 328.3,290.06C328.41,290.62 328.33,291.15 327.98,291.59C319.96,301.61 215.17,426.64 64.88,314.76C64.35,314.36 64.02,313.69 64.06,313.02C67.07,261.9 76.9,225.49 76.9,225.49Z" />
-        <path
-            android:fillColor="#554C64"
-            android:pathData="M281.66,102.07C254.7,125.39 231.56,164.87 228.37,170.41C228.13,170.84 228.05,171.32 228.18,171.79C232.93,190.12 265.7,230.56 284.23,251.64C285.37,252.94 287.49,252.24 287.67,250.51C293.77,189.2 291.81,129.68 290.62,106.11C290.39,101.44 285.19,99.02 281.66,102.07Z" />
-        <path
-            android:fillColor="#554C64"
-            android:pathData="M70.02,114.52C63.38,146.6 71.36,200.97 76.9,225.49C89.13,190.98 113.72,172.15 126.41,164.37L126.41,164.37C129.34,162.58 130.8,161.68 131.31,160.71C131.79,159.79 131.9,158.94 131.66,157.93C131.41,156.86 130.31,155.72 128.1,153.43C107.55,132.13 92.03,118.26 82.89,110.55C80.21,108.29 78.86,107.16 76.95,107.01C75.5,106.89 73.46,107.6 72.39,108.58C70.98,109.89 70.66,111.43 70.02,114.52Z" />
-        <path
-            android:fillColor="#EAEAEA"
-            android:pathData="M115,277.33V237.67C115,224.78 135,224.78 135,237.67V277.33C135,290.22 115,290.22 115,277.33Z" />
-        <path
-            android:fillColor="#EAEAEA"
-            android:pathData="M176,277.33V237.67C176,224.78 196,224.78 196,237.67V277.33C196,290.22 176,290.22 176,277.33Z" />
-        <path
-            android:fillColor="#00000000"
-            android:pathData="M185,185m-170,0a170,170 0,1 1,340 0a170,170 0,1 1,-340 0"
-            android:strokeWidth="30"
-            android:strokeColor="#D2487D" />
-    </group>
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 与自适应背景同色系的圆形底衬：桌面图标上无缝融合，关于页/引导页单独引用前景时保持高对比度 -->
+    <path android:pathData="M54,21a33,33 0,1 1,0 66a33,33 0,1 1,0 -66z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="21"
+                android:endY="87"
+                android:startX="87"
+                android:startY="21"
+                android:type="linear">
+                <item
+                    android:color="#FA936C"
+                    android:offset="0.0" />
+                <item
+                    android:color="#EC6E50"
+                    android:offset="0.52" />
+                <item
+                    android:color="#DC523A"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 顶部酒红书脊缺口 -->
+    <path
+        android:fillColor="#6C1229"
+        android:pathData="M41.5,41.2 Q54,46.8 66.5,41.2 L54,56.5 Z" />
+
+    <!-- 右侧折页（底层，柔和米白） -->
+    <path
+        android:fillColor="#F4F3F0"
+        android:pathData="M54,73.5 C64.2,68.8 78.5,64.2 78.5,51.6 L78.5,39.2 C66.8,39.6 58.6,44.4 53.5,51.0 C50.8,54.5 51.0,66.2 54,73.5 Z" />
+
+    <!-- 折页交叠处的柔和阴影 -->
+    <path
+        android:fillColor="#1A3B120C"
+        android:pathData="M54,73.5 C57.8,66.4 58.5,57.2 54.4,50.8 L51.8,52.8 C55.0,58.4 54.8,66.4 54,73.5 Z" />
+
+    <!-- 左侧折页（上层，亮米白，自然跨过中缝形成优雅折页感） -->
+    <path
+        android:fillColor="#FAF9F7"
+        android:pathData="M54,73.5 C43.8,68.8 29.5,64.2 29.5,51.6 L29.5,39.2 C43.5,39.6 53.6,45.8 57.6,54.2 C60.2,59.7 58.6,67.6 54,73.5 Z" />
 </vector>
