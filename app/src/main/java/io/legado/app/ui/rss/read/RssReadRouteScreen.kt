@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Bundle
 import android.os.Process
 import android.provider.DocumentsContract
 import android.view.View
@@ -162,6 +163,7 @@ fun RssReadRouteScreen(
     var redirectRequest by remember { mutableStateOf<RedirectRequest?>(null) }
     var showLogSheet by remember { mutableStateOf(false) }
     var injectedJsSourceUrl by remember { mutableStateOf<String?>(null) }
+    var restoredWebViewState by remember { mutableStateOf(false) }
 
     var showFavoriteSheet by remember { mutableStateOf(false) }
     var favoriteTitle by remember { mutableStateOf("") }
@@ -264,6 +266,7 @@ fun RssReadRouteScreen(
             onInjected = { injectedJsSourceUrl = it },
         )
         currentWebView.settings.userAgentString = viewModel.headerMap[AppConst.UA_NAME] ?: fallbackUserAgent
+        if (restoredWebViewState) return@LaunchedEffect
         val article = viewModel.rssArticle
         val url = article?.let {
             NetworkUtils.getAbsoluteURL(it.origin, it.link)
@@ -287,6 +290,7 @@ fun RssReadRouteScreen(
     LaunchedEffect(analyzeUrl, webView) {
         val url = analyzeUrl ?: return@LaunchedEffect
         val currentWebView = webView ?: return@LaunchedEffect
+        if (restoredWebViewState) return@LaunchedEffect
         if (currentWebView.url != url.url) {
             CookieManager.applyToWebView(url.url)
             currentWebView.settings.userAgentString = url.getUserAgent()
@@ -561,6 +565,7 @@ fun RssReadRouteScreen(
                         onCreated = { createdWebView ->
                             webView = createdWebView
                             injectedJsSourceUrl = null
+                            restoredWebViewState = false
                             configureRssReadWebView(
                                 webView = createdWebView,
                                 context = context,
@@ -571,8 +576,21 @@ fun RssReadRouteScreen(
                                 redirectPolicyProvider = { redirectPolicy },
                                 callbacks = controllerCallbacks,
                             )
+                            val savedState = viewModel.savedWebViewState
+                            if (savedState != null && createdWebView.restoreState(savedState) != null) {
+                                restoredWebViewState = true
+                                viewModel.savedWebViewState = null
+                            }
                         },
                         onDestroyed = {
+                            webView?.let { current ->
+                                if (!current.url.isNullOrBlank() && current.url != BLANK_HTML) {
+                                    val bundle = Bundle()
+                                    if (current.saveState(bundle) != null) {
+                                        viewModel.savedWebViewState = bundle
+                                    }
+                                }
+                            }
                             finishFileChooser()
                             webView = null
                         },

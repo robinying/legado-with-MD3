@@ -63,6 +63,7 @@ import io.legado.app.ui.book.read.ReadBookMenuRoute
 import io.legado.app.ui.book.read.ReadBookSheet
 import io.legado.app.ui.book.read.ReadBookStyleConfig
 import io.legado.app.ui.theme.LegadoTheme
+import io.legado.app.ui.theme.LocalAppUiConfiguration
 import io.legado.app.ui.theme.ProvideAppDensity
 import io.legado.app.ui.theme.fadingEdge
 import io.legado.app.ui.widget.components.button.series.SmallTonalButton
@@ -97,7 +98,8 @@ fun GlobalThemePage(
 ) {
     // Derive values directly from styleConfig (reactive state)
     val textSize = styleConfig.textSize
-    val pageAnim = styleConfig.pageAnim
+    val isEInkMode = LocalAppUiConfiguration.current.appShell.eInkGlobalMode
+    val pageAnim = if (isEInkMode) styleConfig.pageAnimEInk else styleConfig.pageAnim
     val pageAnimSpeed = styleConfig.pageAnimSpeed
     val styleSelect = styleConfig.styleSelect
     val shareLayout = styleConfig.shareLayout

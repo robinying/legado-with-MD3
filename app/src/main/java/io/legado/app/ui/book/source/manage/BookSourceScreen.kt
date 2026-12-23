@@ -873,7 +873,7 @@ private fun BookSourceCheckProgressCard(
 }
 
 @Composable
-private fun BookSourceImportGroupDialog(
+internal fun BookSourceImportGroupDialog(
     show: Boolean,
     initialGroup: String,
     initialAdd: Boolean,

@@ -1325,11 +1325,25 @@ private fun HorizontalMangaPager(
                         pendingTap = coroutineScope.launch {
                             delay(viewConfiguration.doubleTapTimeoutMillis)
                             clickAction(
-                                settings = state.settings,
+                                settings = latestReaderState.settings,
                                 onIntent = onIntent,
                                 offset = latest,
                                 width = viewport.width,
                                 height = viewport.height,
+                                onPageStep = { step ->
+                                    val targetSpread = mangaNextSpreadIndex(
+                                        currentSpreadIndex = pagerState.currentPage,
+                                        spreadCount = latestSpreads.size,
+                                        step = step,
+                                    )
+                                    if (targetSpread != null) {
+                                        coroutineScope.launch {
+                                            pagerState.animateScrollToPage(targetSpread)
+                                        }
+                                    } else {
+                                        onIntent(MangaReaderIntent.PageStep(step))
+                                    }
+                                },
                             )
                             pendingTap = null
                         }
@@ -2463,27 +2477,39 @@ internal fun mangaColorMatrix(settings: MangaReaderSettings): ColorMatrix? {
     return matrix
 }
 
+internal fun mangaNextSpreadIndex(
+    currentSpreadIndex: Int,
+    spreadCount: Int,
+    step: Int,
+): Int? {
+    if (spreadCount <= 0 || step == 0) return null
+    val target = currentSpreadIndex + step
+    return target.takeIf { it in 0 until spreadCount }
+}
+
 private fun clickAction(
     settings: MangaReaderSettings,
     onIntent: (MangaReaderIntent) -> Unit,
     offset: Offset,
     width: Int,
     height: Int,
+    onPageStep: ((Int) -> Unit)? = null,
 ) {
     val action = mangaClickActionAt(settings.clickActions, offset.x, offset.y, width, height)
     if ((action == 1 || action == 2) && settings.disableClickScroll) return
-    performMangaClickAction(action, onIntent)
+    performMangaClickAction(action, onIntent, onPageStep)
 }
 
 private fun performMangaClickAction(
     action: Int,
     onIntent: (MangaReaderIntent) -> Unit,
+    onPageStep: ((Int) -> Unit)? = null,
 ) {
     when (action) {
         -1 -> Unit
         0 -> onIntent(MangaReaderIntent.ToggleMenu)
-        1 -> onIntent(MangaReaderIntent.PageStep(1))
-        2 -> onIntent(MangaReaderIntent.PageStep(-1))
+        1 -> onPageStep?.invoke(1) ?: onIntent(MangaReaderIntent.PageStep(1))
+        2 -> onPageStep?.invoke(-1) ?: onIntent(MangaReaderIntent.PageStep(-1))
         3 -> onIntent(MangaReaderIntent.NextChapter)
         4 -> onIntent(MangaReaderIntent.PreviousChapter)
     }

@@ -9,7 +9,7 @@ import io.legado.app.R
 import io.legado.app.base.BaseComposeActivity
 import io.legado.app.feature.rss.source.RssSourceImportDialog
 import io.legado.app.lib.dialogs.alert
-import io.legado.app.ui.main.MainActivity
+import io.legado.app.ui.book.source.manage.BookSourceImportDialog
 import io.legado.app.utils.showDialogFragment
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.Locale
@@ -22,11 +22,14 @@ class OnLineImportActivity : BaseComposeActivity(transparent = true, imageBg = f
 
     private val viewModel by viewModels<OnLineImportViewModel>()
     private val rssImportSource = MutableStateFlow<String?>(null)
+    private val bookImportSource = MutableStateFlow<String?>(null)
 
     @Composable
     override fun Content() {
-        val source by rssImportSource.collectAsStateWithLifecycle()
-        source?.let { RssSourceImportDialog(it, onClose = ::finish) }
+        val rssSource by rssImportSource.collectAsStateWithLifecycle()
+        rssSource?.let { RssSourceImportDialog(it, onClose = ::finish) }
+        val bookSource by bookImportSource.collectAsStateWithLifecycle()
+        bookSource?.let { BookSourceImportDialog(it, onClose = ::finish) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -132,8 +135,7 @@ class OnLineImportActivity : BaseComposeActivity(transparent = true, imageBg = f
     }
 
     private fun openComposeBookSourceImport(source: String) {
-        startActivity(MainActivity.createBookSourceManageIntent(this, source))
-        finish()
+        bookImportSource.value = source
     }
 
 }

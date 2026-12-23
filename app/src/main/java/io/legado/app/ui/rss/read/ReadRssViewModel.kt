@@ -2,6 +2,7 @@ package io.legado.app.ui.rss.read
 
 import android.app.Application
 import android.content.Intent
+import android.os.Bundle
 import android.util.Base64
 import android.webkit.URLUtil
 import androidx.lifecycle.viewModelScope
@@ -90,6 +91,8 @@ class ReadRssViewModel(
     var tts: TTS? = null
     var hasPreloadJs = false
     var headerMap: Map<String, String> = emptyMap()
+    var savedWebViewState: Bundle? = null
+    private var lastLoadedArgs: ReadRssArgs? = null
     private var isStartPage = false
 
     private val _contentState = MutableStateFlow<String?>(null)
@@ -121,6 +124,13 @@ class ReadRssViewModel(
     }
 
     fun initData(args: ReadRssArgs) {
+        if (args == lastLoadedArgs &&
+            (savedWebViewState != null || _urlState.value != null || _contentState.value != null)
+        ) {
+            return
+        }
+        lastLoadedArgs = args
+        savedWebViewState = null
         execute {
             rssSource = rssRepository.getByKey(args.origin)
             hasPreloadJs = !rssSource?.preloadJs.isNullOrBlank()

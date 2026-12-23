@@ -1003,14 +1003,16 @@ object ReadBook : CoroutineScope by MainScope(), KoinComponent {
             }
 
             if (currentActiveSession == null) {
+                val now = System.currentTimeMillis()
+                readStartTime = now
                 lastReadLength = currentReadLength
                 currentActiveSession = ReadRecordSession(
                     deviceId = "",
                     bookName = currentBookName,
                     bookAuthor = currentBookAuthor,
                     bookUrl = currentBookUrl,
-                    startTime = readStartTime,
-                    endTime = readStartTime,
+                    startTime = now,
+                    endTime = now,
                     words = durChapterIndex.toLong()
                 )
             }
@@ -1018,32 +1020,28 @@ object ReadBook : CoroutineScope by MainScope(), KoinComponent {
     }
 
     fun upReadTime() {
-        synchronized(this) {
+        if (!isUiActive && !BaseReadAloudService.isRun) return
+        val sessionToCommit = synchronized(this) {
             val currentBook = book ?: return
-            val currentLength = currentReadLength
-            val currentBookUrl = currentBook.bookUrl
-            val currentBookName = currentBook.name
-            val currentBookAuthor = currentBook.author
-            val endTime = System.currentTimeMillis()
-
-            if (currentActiveSession == null ||
-                currentActiveSession!!.matchesBook(
-                    currentBookUrl,
-                    currentBookName,
-                    currentBookAuthor
-                ).not()
-            ) {
-                initReadTime()
-                return
-            }
-
-            currentActiveSession = currentActiveSession!!.copy(
-                endTime = endTime,
-                words = durChapterIndex.toLong()
+            val now = System.currentTimeMillis()
+            val outcome = computeReadTimeStep(
+                currentSession = currentActiveSession,
+                lastTickTime = readStartTime,
+                now = now,
+                bookUrl = currentBook.bookUrl,
+                bookName = currentBook.name,
+                bookAuthor = currentBook.author,
+                durChapterIndex = durChapterIndex,
             )
-
-            readStartTime = endTime
-            lastReadLength = currentLength
+            currentActiveSession = outcome.updatedSession
+            readStartTime = outcome.nextReadStartTime
+            lastReadLength = currentReadLength
+            outcome.sessionToCommit
+        }
+        sessionToCommit?.let { session ->
+            ioScope.launch {
+                saveSessionToDb(session)
+            }
         }
     }
 
@@ -2412,4 +2410,73 @@ object ReadBook : CoroutineScope by MainScope(), KoinComponent {
         fun sureNewProgress(progress: BookProgress)
     }
 
+}
+
+internal const val MAX_SINGLE_READ_STEP_MS = 5 * 60 * 1000L
+
+internal data class ReadTimeStepOutcome(
+    val sessionToCommit: ReadRecordSession? = null,
+    val updatedSession: ReadRecordSession,
+    val nextReadStartTime: Long,
+)
+
+/**
+ * 计算单次阅读时长心跳的结果（#2639 / #2659）：
+ * - 新会话始终以当前 [now] 起算，不再沿用进程启动或上次离开阅读页遗留的陈旧 [lastTickTime]；
+ * - 单次间隔超过 [maxStepMs]（如锁屏、后台冻结未触发 onPause）时，先提交旧会话，再以 [now] 开新会话，
+ *   避免将数十分钟/数小时的非阅读等待计入时长；
+ * - 系统时钟回拨（`now < lastTickTime` 或 `now < currentSession.endTime`）时保持旧会话不产生负时长。
+ */
+internal fun computeReadTimeStep(
+    currentSession: ReadRecordSession?,
+    lastTickTime: Long,
+    now: Long,
+    bookUrl: String,
+    bookName: String,
+    bookAuthor: String,
+    durChapterIndex: Int,
+    maxStepMs: Long = MAX_SINGLE_READ_STEP_MS,
+): ReadTimeStepOutcome {
+    fun freshSession() = ReadRecordSession(
+        deviceId = "",
+        bookName = bookName,
+        bookAuthor = bookAuthor,
+        bookUrl = bookUrl,
+        startTime = now,
+        endTime = now,
+        words = durChapterIndex.toLong(),
+    )
+
+    if (currentSession == null || !currentSession.matchesBook(bookUrl, bookName, bookAuthor)) {
+        return ReadTimeStepOutcome(
+            sessionToCommit = currentSession,
+            updatedSession = freshSession(),
+            nextReadStartTime = now,
+        )
+    }
+
+    if (now < lastTickTime || now < currentSession.endTime) {
+        return ReadTimeStepOutcome(
+            sessionToCommit = null,
+            updatedSession = currentSession,
+            nextReadStartTime = now,
+        )
+    }
+
+    if (now - lastTickTime > maxStepMs) {
+        return ReadTimeStepOutcome(
+            sessionToCommit = currentSession,
+            updatedSession = freshSession(),
+            nextReadStartTime = now,
+        )
+    }
+
+    return ReadTimeStepOutcome(
+        sessionToCommit = null,
+        updatedSession = currentSession.copy(
+            endTime = now,
+            words = durChapterIndex.toLong(),
+        ),
+        nextReadStartTime = now,
+    )
 }
