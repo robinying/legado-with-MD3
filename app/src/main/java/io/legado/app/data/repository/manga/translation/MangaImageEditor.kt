@@ -44,7 +44,14 @@ internal class MangaImageEditor(private val gateway: AiImageGateway = AiImageRep
         require(options.outWidth in 1..4096 && options.outHeight in 1..4096 && kotlin.math.abs(options.outWidth.toFloat() / options.outHeight - 1) < 0.02f) {
             "Image editor changed the canvas aspect ratio"
         }
-        val edited = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: error("Cannot decode edited image")
+        // 按目标输出边长降采样，避免 4096×4096（64MB）原图与 input/output 同时常驻堆内存导致 OOM
+        var sampleSize = 1
+        while (options.outWidth / (sampleSize * 2) >= side && options.outHeight / (sampleSize * 2) >= side) {
+            sampleSize *= 2
+        }
+        val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val edited = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)
+            ?: error("Cannot decode edited image")
         return try {
             Bitmap.createBitmap(input.width, input.height, Bitmap.Config.ARGB_8888).also { output ->
                 Canvas(output).drawBitmap(edited,

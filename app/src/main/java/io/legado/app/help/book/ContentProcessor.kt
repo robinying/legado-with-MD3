@@ -280,7 +280,7 @@ class ContentProcessor private constructor(
                 }
             }
             if (useReplace && book.getUseReplaceRule(settings.replaceEnableDefault)) {
-                val replaceBook = book.toSearchBook()
+                val replaceBook by lazy(LazyThreadSafetyMode.NONE) { book.toSearchBook() }
                 //替换
                 effectiveReplaceRules = arrayListOf()
                 fun trimLines(text: String) = text.lines().joinToString("\n") { it.trim() }

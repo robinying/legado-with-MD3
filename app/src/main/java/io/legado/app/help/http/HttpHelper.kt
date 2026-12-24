@@ -1,5 +1,6 @@
 package io.legado.app.help.http
 
+import android.util.LruCache
 import io.legado.app.constant.AppConst
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.help.CacheManager
@@ -10,6 +11,7 @@ import io.legado.app.help.glide.progress.ProgressUrlTag
 import io.legado.app.help.http.CookieManager.cookieJarHeader
 import io.legado.app.utils.NetworkUtils
 import okhttp3.Cache
+import okhttp3.ConnectionPool
 import okhttp3.ConnectionSpec
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -26,9 +28,11 @@ import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
-private val proxyClientCache: ConcurrentHashMap<String, OkHttpClient> by lazy {
-    ConcurrentHashMap()
+private val proxyClientCache: LruCache<String, OkHttpClient> by lazy {
+    LruCache(16)
 }
+
+private val PROXY_URL_REGEX = Regex("(http|socks4|socks5)://(.*):(\\d{2,5})(@.*@.*)?")
 
 private val cacheSettingsGateway get() = org.koin.core.context.GlobalContext.get().get<io.legado.app.domain.gateway.DownloadCacheSettingsGateway>()
 
@@ -77,11 +81,8 @@ val okHttpClient: OkHttpClient by lazy {
         ConnectionSpec.CLEARTEXT
     )
 
-    //TODO：自定义缓存大小
-    val cache = Cache(File(appCtx.cacheDir, "http_cache"), 100L * 1024L * 1024L)
-
     val builder = OkHttpClient.Builder()
-        .cache(cache)
+        .connectionPool(ConnectionPool(32, 5, TimeUnit.MINUTES))
         .connectTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
@@ -102,8 +103,6 @@ val okHttpClient: OkHttpClient by lazy {
             } else if (request.header(AppConst.UA_NAME) == "null") {
                 builder.removeHeader(AppConst.UA_NAME)
             }
-            builder.addHeader("Keep-Alive", "300")
-            builder.addHeader("Connection", "Keep-Alive")
             chain.proceed(builder.build())
         }
         .addNetworkInterceptor(cacheControlInterceptor) // 添加强制缓存拦截器
@@ -133,6 +132,8 @@ val okHttpClient: OkHttpClient by lazy {
     }
     builder.addInterceptor(DecompressInterceptor)
     builder.build().apply {
+        // 仅放宽跨多域名的全局总并发；maxRequestsPerHost 保持默认 5，避免未设 concurrentRate 的书源被封控
+        dispatcher.maxRequests = 128
         val okHttpName =
             OkHttpClient::class.java.name.removePrefix("okhttp3.").removeSuffix("Client")
         val executor = dispatcher.executorService as ThreadPoolExecutor
@@ -144,6 +145,13 @@ val okHttpClient: OkHttpClient by lazy {
             }
         }
     }
+}
+
+/** 封面专用客户端：共享 okHttpClient 的连接池与调度器，仅单独挂接 100MB 封面 HTTP 缓存，避免正文/搜索响应污染缓存。 */
+val okHttpClientCover: OkHttpClient by lazy {
+    okHttpClient.newBuilder()
+        .cache(Cache(File(appCtx.cacheDir, HttpCacheType.COVER.dirName), HttpCacheType.COVER.maxSize))
+        .build()
 }
 
 val okHttpClientManga by lazy {
@@ -186,7 +194,7 @@ fun clearHttpCache(type: HttpCacheType) {
         // 位于 filesDir/cover_cache，不在“清除缓存”目录扫描范围内），
         // 保证用户能彻底删除封面数据腾空间。
         HttpCacheType.COVER -> {
-            okHttpClient.cache?.delete()
+            okHttpClientCover.cache?.delete()
             io.legado.app.help.coil.CoverFileCache.clear()
         }
         HttpCacheType.MANGA -> okHttpClientManga.cache?.delete()
@@ -203,8 +211,7 @@ fun getProxyClient(proxy: String? = null): OkHttpClient {
     proxyClientCache[proxy]?.let {
         return it
     }
-    val r = Regex("(http|socks4|socks5)://(.*):(\\d{2,5})(@.*@.*)?")
-    val ms = r.findAll(proxy)
+    val ms = PROXY_URL_REGEX.findAll(proxy)
     val group = ms.first()
     var username = ""       //代理服务器验证用户名
     var password = ""       //代理服务器验证密码
@@ -231,7 +238,7 @@ fun getProxyClient(proxy: String? = null): OkHttpClient {
             }
         }
         val proxyClient = builder.build()
-        proxyClientCache[proxy] = proxyClient
+        proxyClientCache.put(proxy, proxyClient)
         return proxyClient
     }
     return okHttpClient

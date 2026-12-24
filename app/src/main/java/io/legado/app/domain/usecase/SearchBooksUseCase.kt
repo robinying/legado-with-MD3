@@ -86,49 +86,53 @@ class SearchBooksUseCase(
             throw NoStackTraceException("启用书源为空")
         }
 
-        val searchableSources = coroutineScope {
-            sourceParts.map { part ->
-                async(Dispatchers.IO) {
-                    val source = gateway.getBookSource(part.bookSourceUrl) ?: return@async null
-                    if (source.searchUrl.isNullOrBlank()) {
-                        return@async null
-                    }
-                    if (request.types != null && !request.types.contains(source.bookSourceType)) {
-                        return@async null
-                    }
-                    SearchableSource(part, source)
-                }
-            }.awaitAll().filterNotNull()
-        }
-        if (searchableSources.isEmpty()) {
-            throw NoStackTraceException("可搜索书源为空")
-        }
-
         val merger = SearchResultMerger(keyword, request.matchMode)
         val concurrency = request.concurrency.coerceAtLeast(1)
         var hasMore = false
         var processedSources = 0
+        var searchableCount = 0
         var failedSources = 0
         var firstFailureMessage: String? = null
+        val pendingSaveBooks = ArrayList<SearchBook>(64)
+        var lastSaveAtMs = System.currentTimeMillis()
+
+        suspend fun flushPendingBooks(force: Boolean) {
+            if (pendingSaveBooks.isEmpty()) return
+            val now = System.currentTimeMillis()
+            if (force || pendingSaveBooks.size >= 30 || now - lastSaveAtMs >= 250L) {
+                val batch = pendingSaveBooks.toList()
+                pendingSaveBooks.clear()
+                lastSaveAtMs = now
+                gateway.saveSearchBooks(batch)
+            }
+        }
 
         emit(SearchRunEvent.Started)
 
-        searchableSources.asFlow()
-            .flatMapMerge(concurrency) { searchableSource ->
+        sourceParts.asFlow()
+            .flatMapMerge(concurrency) { part ->
                 flow {
                     control.awaitResumed()
-                    emit(searchSource(searchableSource, keyword, request.page, request.matchMode))
+                    // 按并发窗口按需读库，避免启动瞬间对上千书源派生 N+1 并发查库风暴与内存峰值
+                    val source = gateway.getBookSource(part.bookSourceUrl) ?: return@flow
+                    if (source.searchUrl.isNullOrBlank()) return@flow
+                    if (request.types != null && !request.types.contains(source.bookSourceType)) {
+                        return@flow
+                    }
+                    emit(searchSource(SearchableSource(part, source), keyword, request.page, request.matchMode))
                 }.flowOn(Dispatchers.IO)
             }
             .collect { result ->
                 currentCoroutineContext().ensureActive()
+                searchableCount++
                 processedSources++
                 when (result) {
                     is SourceSearchResult.Found -> {
                         result.books.forEach { it.releaseHtmlData() }
                         hasMore = hasMore || (result.supportsNextPage && result.books.isNotEmpty())
                         if (result.books.isNotEmpty()) {
-                            gateway.saveSearchBooks(result.books)
+                            pendingSaveBooks.addAll(result.books)
+                            flushPendingBooks(force = false)
                         }
                         val change = merger.merge(result.books)
                         emit(
@@ -137,7 +141,7 @@ class SearchBooksUseCase(
                                 removedBookUrls = change.removedBookUrls,
                                 resultCount = merger.count,
                                 processedSources = processedSources,
-                                totalSources = searchableSources.size,
+                                totalSources = sourceParts.size,
                             )
                         )
                     }
@@ -154,14 +158,19 @@ class SearchBooksUseCase(
                                 removedBookUrls = emptyList(),
                                 resultCount = merger.count,
                                 processedSources = processedSources,
-                                totalSources = searchableSources.size,
+                                totalSources = sourceParts.size,
                             )
                         )
                     }
                 }
             }
 
-        if (merger.count == 0 && failedSources == searchableSources.size) {
+        flushPendingBooks(force = true)
+
+        if (searchableCount == 0) {
+            throw NoStackTraceException("可搜索书源为空")
+        }
+        if (merger.count == 0 && failedSources == searchableCount) {
             val error = firstFailureMessage?.takeIf { it.isNotBlank() } ?: "全部书源搜索失败"
             throw NoStackTraceException(error)
         }

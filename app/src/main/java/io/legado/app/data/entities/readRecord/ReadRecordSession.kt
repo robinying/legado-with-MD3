@@ -2,11 +2,15 @@ package io.legado.app.data.entities.readRecord
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 internal const val CONTINUOUS_READ_SESSION_GAP_MILLIS = 20 * 60 * 1000L
 
-@Entity(tableName = "readRecordSession")
+@Entity(
+    tableName = "readRecordSession",
+    indices = [Index(value = ["bookName", "bookAuthor", "endTime"])]
+)
 data class ReadRecordSession(
     @PrimaryKey(autoGenerate = true)
     val id: Long = 0,

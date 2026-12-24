@@ -102,10 +102,28 @@ object BookHelp {
     private val imageCleanupRequests = Channel<Unit>(Channel.CONFLATED)
     private val pendingImageCacheMoves = ConcurrentHashMap<File, File>()
     private val locatedChapterImages = LruCache<String, File>(256)
+    private val missingChapterImages = LruCache<String, Boolean>(512)
+    private val pendingWordCounts = ConcurrentHashMap<String, io.legado.app.data.model.ChapterWordCountUpdate>()
+    private val wordCountFlushRequests = Channel<Unit>(Channel.CONFLATED)
 
     val cachePath = FileUtils.getPath(downloadDir, cacheFolderName)
 
     init {
+        imageCleanupScope.launch {
+            for (request in wordCountFlushRequests) {
+                try {
+                    kotlinx.coroutines.delay(400)
+                    while (wordCountFlushRequests.tryReceive().isSuccess) {
+                        // 合并同一窗口内的多次字数回写
+                    }
+                    flushPendingWordCounts()
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    AppLog.put("批量更新章节字数失败", error)
+                }
+            }
+        }
         imageCleanupScope.launch {
             for (request in imageCleanupRequests) {
                 try {
@@ -133,13 +151,29 @@ object BookHelp {
     }
 
     fun clearCache() {
+        locatedChapterImages.evictAll()
+        missingChapterImages.evictAll()
         deleteImageCacheDirectory(File(FileUtils.getPath(downloadDir, cacheFolderName)))
     }
 
     fun clearCache(book: Book) {
+        locatedChapterImages.evictAll()
+        missingChapterImages.evictAll()
         val filePath = FileUtils.getPath(downloadDir, cacheFolderName, book.getFolderName())
         deleteImageCacheDirectory(File(filePath))
         if (book.isMarkdown) MarkdownFile.clear()
+    }
+
+    private fun flushPendingWordCounts() {
+        if (pendingWordCounts.isEmpty()) return
+        val batch = ArrayList<io.legado.app.data.model.ChapterWordCountUpdate>(pendingWordCounts.size)
+        val keys = pendingWordCounts.keys.toList()
+        for (key in keys) {
+            pendingWordCounts.remove(key)?.let { batch.add(it) }
+        }
+        if (batch.isNotEmpty()) {
+            appDb.bookChapterDao.updateWordCounts(batch)
+        }
     }
 
     private fun deleteImageCacheDirectory(directory: File) {
@@ -401,7 +435,17 @@ object BookHelp {
             val readableLength = HtmlFormatter.countReadableTextLength(content)
             val wordCount = StringUtils.wordCountFormat(readableLength)
             bookChapter.wordCount = wordCount
-            appDb.bookChapterDao.update(bookChapter)
+            val updateKey = "${bookChapter.bookUrl}\u0000${bookChapter.url}"
+            pendingWordCounts[updateKey] = io.legado.app.data.model.ChapterWordCountUpdate(
+                bookUrl = bookChapter.bookUrl,
+                url = bookChapter.url,
+                wordCount = wordCount,
+            )
+            if (pendingWordCounts.size >= 32) {
+                flushPendingWordCounts()
+            } else {
+                wordCountFlushRequests.trySend(Unit)
+            }
         }
         return true
     }
@@ -1040,18 +1084,24 @@ object BookHelp {
         if (legacy.isFile) return legacy
         val cached = locatedChapterImages[legacy.absolutePath]
         if (cached?.isFile == true) return cached
+        // 负缓存命中：跳过 O(N) 全书章节目录扫描
+        if (missingChapterImages[legacy.absolutePath] == true) {
+            return if (cached?.parentFile?.isDirectory == true) cached else legacy
+        }
         val bookDir = legacy.parentFile?.parentFile
         val located = bookDir?.listFiles()?.asSequence()
             ?.filter { it.isDirectory && it.name != cacheImageFolderName }
             ?.map { File(File(it, cacheImageFolderName), legacy.name) }
             ?.firstOrNull { it.isFile }
         if (located != null) {
+            missingChapterImages.remove(legacy.absolutePath)
             locatedChapterImages.put(legacy.absolutePath, located)
             return located
         }
         // 刷新仅删除原图时沿用原目的地，调用方持有的路径与重下载后的路径保持一致。
         if (cached?.parentFile?.isDirectory == true) return cached
         locatedChapterImages.remove(legacy.absolutePath)
+        missingChapterImages.put(legacy.absolutePath, true)
         return legacy
     }
 
@@ -1082,21 +1132,25 @@ object BookHelp {
 
     @Synchronized
     fun writeImage(book: Book, src: String, bytes: ByteArray) {
+        val legacyKey = getImageFile(bookImageDir(book), src).absolutePath
+        missingChapterImages.remove(legacyKey)
         bytes.inputStream().use { imageFiles.write(getImage(book, src), it) }
     }
 
     @Synchronized
     fun writeImage(book: Book, bookChapter: BookChapter, src: String, bytes: ByteArray) {
-        bytes.inputStream().use { imageFiles.write(getImage(book, bookChapter, src), it) }
+        val legacyKey = getImageFile(bookImageDir(book), src).absolutePath
+        missingChapterImages.remove(legacyKey)
+        val target = getImage(book, bookChapter, src)
+        bytes.inputStream().use { imageFiles.write(target, it) }
+        locatedChapterImages.put(legacyKey, target)
     }
 
     private fun imageMatchesTheme(file: File, src: String, fingerprint: String?): Boolean =
         fingerprint == null || !ChapterCacheTheme.isHttpImage(src) || imageFiles.themeFingerprint(file) == fingerprint
 
-    @Synchronized
     fun isImageExist(book: Book, src: String): Boolean = getImage(book, src).exists()
 
-    @Synchronized
     fun isImageExist(book: Book, bookChapter: BookChapter, src: String): Boolean =
         getImage(book, bookChapter, src).exists()
 

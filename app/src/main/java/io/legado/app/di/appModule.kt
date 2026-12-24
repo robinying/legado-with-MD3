@@ -12,6 +12,7 @@ import io.legado.app.data.repository.manga.translation.MangaImageEditor
 import coil3.ImageLoader
 import coil3.gif.AnimatedImageDecoder
 import coil3.gif.GifDecoder
+import coil3.memory.MemoryCache
 import coil3.request.crossfade
 import coil3.svg.SvgDecoder
 import io.legado.app.data.AppDatabase
@@ -242,6 +243,7 @@ import io.legado.app.help.coil.CoverFetcher
 import io.legado.app.help.coil.CoverInterceptor
 import io.legado.app.help.config.ThemePackageManager
 import io.legado.app.help.http.okHttpClient
+import io.legado.app.help.http.okHttpClientCover
 import io.legado.app.help.http.okHttpClientManga
 import io.legado.app.model.LegacyReaderSession
 import io.legado.app.model.ReadAloudSessionStore
@@ -596,7 +598,13 @@ val appModule = module {
     singleOf(::AiChatGenerationUseCase)
 
     single<ImageLoader> {
-        ImageLoader.Builder(get())
+        val context: android.content.Context = get()
+        ImageLoader.Builder(context)
+            .memoryCache {
+                MemoryCache.Builder()
+                    .maxSizePercent(context, 0.20)
+                    .build()
+            }
             .components {
                 if (Build.VERSION.SDK_INT >= 28) {
                     add(AnimatedImageDecoder.Factory())
@@ -605,7 +613,7 @@ val appModule = module {
                 }
                 add(SvgDecoder.Factory())
                 add(CoverInterceptor())
-                add(CoverFetcher.Factory(okHttpClient, okHttpClientManga))
+                add(CoverFetcher.Factory(okHttpClientCover, okHttpClientManga))
             }
             .crossfade(true)
             .build()

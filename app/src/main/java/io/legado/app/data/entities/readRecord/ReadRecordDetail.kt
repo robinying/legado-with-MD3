@@ -2,10 +2,12 @@ package io.legado.app.data.entities.readRecord
 
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.Index
 
 @Entity(
     tableName = "readRecordDetail",
-    primaryKeys = ["deviceId", "bookName", "bookAuthor", "date"]
+    primaryKeys = ["deviceId", "bookName", "bookAuthor", "date"],
+    indices = [Index(value = ["date"])]
 )
 data class ReadRecordDetail(
     val deviceId: String = "",

@@ -80,7 +80,6 @@ class AnalyzeRule(
     private val stringRuleCache = hashMapOf<String, List<SourceRule>>()
     private val regexCache = hashMapOf<String, Regex?>()
     private val cacheSettingsGateway get() = GlobalContext.get().get<DownloadCacheSettingsGateway>()
-    private val scriptCache = hashMapOf<String, CompiledScript>()
     private var topScopeRef: WeakReference<Scriptable>? = null
     private var evalJSCallCount = 0
 
@@ -863,8 +862,9 @@ class AnalyzeRule(
     }
 
     private fun compileScriptCache(jsStr: String): CompiledScript {
-        return scriptCache.getOrPutLimit(jsStr, 16) {
-            RhinoScriptEngine.compile(jsStr)
+        sharedScriptCache.get(jsStr)?.let { return it }
+        return RhinoScriptEngine.compile(jsStr).also { compiled ->
+            sharedScriptCache.put(jsStr, compiled)
         }
     }
 
@@ -952,6 +952,7 @@ class AnalyzeRule(
     }
 
     companion object {
+        private val sharedScriptCache = android.util.LruCache<String, CompiledScript>(256)
         private val putPattern = Regex("@put:(\\{[^}]+?\\})", RegexOption.IGNORE_CASE)
         private val evalPattern =
             Regex("@get:\\{[^}]+?\\}|\\{\\{[\\w\\W]*?\\}\\}", RegexOption.IGNORE_CASE)

@@ -3,6 +3,7 @@ package io.legado.app.help.coil
 import io.legado.app.utils.MD5Utils
 import splitties.init.appCtx
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /** The per-book default marker and an empty address both mean no real cover was selected. */
 internal const val DefaultCoverPath = "use_default_cover"
@@ -40,6 +41,9 @@ object CoverFileCache {
     @Volatile
     private var lastTrimTime = 0L
 
+    // bookUrl -> 主缓存文件名的轻量内存索引，避免重复读 .lnk 小文件
+    private val aliasCache = ConcurrentHashMap<String, String>()
+
     fun fileFor(keyUrl: String): File =
         File(cacheDir, MD5Utils.md5Encode(keyUrl) + ".img")
 
@@ -59,13 +63,22 @@ object CoverFileCache {
     /** 按书籍维度取最近一次成功缓存的封面文件；无别名/目标失效返回 null */
     fun readByBookUrl(bookUrl: String): File? {
         return try {
-            val lnk = aliasFileFor(bookUrl)
-            if (!lnk.exists()) return null
-            val targetName = lnk.readText().trim()
+            val targetName = aliasCache[bookUrl] ?: run {
+                val lnk = aliasFileFor(bookUrl)
+                if (!lnk.exists()) return null
+                lnk.readText().trim().also { name ->
+                    if (name.isNotEmpty()) aliasCache[bookUrl] = name
+                }
+            }
             if (targetName.isEmpty()) return null
             val f = File(cacheDir, targetName)
             val len = f.length()
-            if (len > 0L && len <= MAX_CACHE_FILE_BYTES) f else null
+            if (len > 0L && len <= MAX_CACHE_FILE_BYTES) {
+                f
+            } else {
+                aliasCache.remove(bookUrl, targetName)
+                null
+            }
         } catch (e: Exception) {
             null
         }
@@ -76,10 +89,15 @@ object CoverFileCache {
      * （已有且指向相同则直接返回），之后书源再轮换 URL 也能命中。
      */
     fun ensureAlias(bookUrl: String, targetFile: File) {
+        if (aliasCache[bookUrl] == targetFile.name) return
         try {
             val lnk = aliasFileFor(bookUrl)
-            if (lnk.exists() && lnk.readText().trim() == targetFile.name) return
+            if (lnk.exists() && lnk.readText().trim() == targetFile.name) {
+                aliasCache[bookUrl] = targetFile.name
+                return
+            }
             lnk.writeText(targetFile.name)
+            aliasCache[bookUrl] = targetFile.name
         } catch (e: Exception) {
             // 别名写失败不影响本次加载
         }
@@ -102,6 +120,7 @@ object CoverFileCache {
         if (bookUrl != null) {
             try {
                 aliasFileFor(bookUrl).writeText(file.name)
+                aliasCache[bookUrl] = file.name
             } catch (e: Exception) {
                 // 别名写失败不影响主缓存
             }
@@ -111,6 +130,7 @@ object CoverFileCache {
 
     /** 设置页"清除封面缓存"调用 */
     fun clear() {
+        aliasCache.clear()
         try {
             cacheDir.deleteRecursively()
             cacheDir.mkdirs()

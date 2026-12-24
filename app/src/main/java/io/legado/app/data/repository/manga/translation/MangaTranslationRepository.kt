@@ -123,6 +123,44 @@ class MangaTranslationRepository internal constructor(
     private val json = MangaTranslationPlan.json
     private var global: MutableStateFlow<MangaTranslationGlobalSettings>? = null
 
+    @Volatile
+    private var lastStorageTrimMs = 0L
+
+    private fun maybeTrimTranslationStorage() {
+        val now = System.currentTimeMillis()
+        if (now - lastStorageTrimMs < 30 * 60 * 1000L) return
+        lastStorageTrimMs = now
+        runCatching {
+            val root = File(application.filesDir, "manga-translation")
+            if (!root.isDirectory) return
+            val activeImages = root.walkTopDown()
+                .filter { it.isFile && it.name.endsWith(".published.json") }
+                .mapNotNull { file ->
+                    runCatching {
+                        val imageName = json.decodeFromString<PublishedPage>(file.readText()).image
+                        File(file.parentFile, imageName).absolutePath
+                    }.getOrNull()
+                }
+                .toHashSet()
+            val pngs = root.walkTopDown()
+                .filter { it.isFile && it.extension.equals("png", ignoreCase = true) }
+                .toList()
+            var totalBytes = pngs.sumOf { it.length() }
+            val maxBytes = 512L * 1024L * 1024L
+            val targetBytes = 384L * 1024L * 1024L
+            if (totalBytes <= maxBytes) return
+            // 优先清理已被替代的历史旧代 PNG，保护当前正在展示的活跃译图
+            pngs.sortedWith(compareBy<File> { it.absolutePath in activeImages }.thenBy { it.lastModified() })
+                .forEach { png ->
+                    if (totalBytes <= targetBytes) return
+                    if (png.absolutePath in activeImages) return@forEach
+                    totalBytes -= png.length()
+                    png.delete()
+                    File(png.parentFile, "${png.name}.metadata.json").delete()
+                }
+        }
+    }
+
     private fun globalFile() = File(application.filesDir, "manga-translation").apply { mkdirs() }.resolve("settings.json")
 
     private suspend fun globalState(): MutableStateFlow<MangaTranslationGlobalSettings> = storage.withLock {
@@ -421,14 +459,16 @@ class MangaTranslationRepository internal constructor(
         }
     }
     private suspend fun savePublished(bookUrl: String, sourceHash: String, saved: PublishedPage, preserveExisting: Boolean = false): PublishedPage = storage.withLock {
+        val dir = directory(bookUrl)
         // Legacy cache adoption must not race a just-completed translation and replace its
         // detailed anchors with an empty snapshot.
         val committed = if (preserveExisting) published(bookUrl, sourceHash)?.takeIf {
-            File(directory(bookUrl), it.image).length() > 0
+            File(dir, it.image).length() > 0
         } ?: saved else saved
-        write(File(directory(bookUrl), "${committed.image}.metadata.json"), json.encodeToString(committed))
-        write(File(directory(bookUrl), "$sourceHash.published.json"), json.encodeToString(committed))
-        File(directory(bookUrl), "$sourceHash.cleared").delete()
+        write(File(dir, "${committed.image}.metadata.json"), json.encodeToString(committed))
+        write(File(dir, "$sourceHash.published.json"), json.encodeToString(committed))
+        File(dir, "$sourceHash.cleared").delete()
+        maybeTrimTranslationStorage()
         committed
     }
 

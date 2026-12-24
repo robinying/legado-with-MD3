@@ -656,20 +656,20 @@ internal class ReaderPaginationSession(
             var until = originalEnds.getOrElse(starts.lastIndex) { paragraph.items.size }
                 .coerceAtLeast(from + 1)
 
-            fun occupiedWidth(endExclusive: Int): Float {
-                var widthSum = 0.0
-                for (index in from until endExclusive) {
-                    widthSum += (paragraph.items[index].widthPx + matchSpacingPx[index]).toDouble()
-                }
-                return widthSum.toFloat() +
-                        letterSpacing * (endExclusive - from - 1).coerceAtLeast(0)
+            // O(1) 递减维护行宽，避免每次回退都从 from 重新求和（O(L²)）
+            var widthSum = 0.0
+            for (index in from until until) {
+                widthSum += (paragraph.items[index].widthPx + matchSpacingPx[index]).toDouble()
             }
-            while (until - from > 1 && occupiedWidth(until) > available) {
+            while (until - from > 1 &&
+                widthSum.toFloat() + letterSpacing * (until - from - 1).coerceAtLeast(0) > available
+            ) {
                 val candidate = until - 1
                 if (breaker.isForbiddenBreakAt(candidate)) break
                 // 收窄行尾同样不能把词间空格推到行首：把空格留在上一行末尾，
                 // 与段内的主断行（[ChineseLineBreaker]）保持同一口径。
                 if (ChineseLineBreaker.isWordSpace(clusters[candidate])) break
+                widthSum -= (paragraph.items[candidate].widthPx + matchSpacingPx[candidate]).toDouble()
                 until = candidate
             }
             starts += until

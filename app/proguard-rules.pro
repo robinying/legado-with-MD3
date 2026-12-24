@@ -32,10 +32,6 @@
 # 避免混淆泛型
 -keepattributes Signature
 
-# 指定混淆是采用的算法，后面的参数是一个过滤器
-# 这个过滤器是谷歌推荐的算法，一般不做更改
--optimizations !code/simplification/cast,!field/*,!class/merging/*
-
 -flattenpackagehierarchy
 
 #############################################

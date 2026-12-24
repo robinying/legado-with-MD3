@@ -258,13 +258,21 @@ object RhinoScriptEngine : AbstractScriptEngine(), Invocable, Compilable {
         return newScope
     }
 
-    override fun getRuntimeScope(bindings: ScriptBindings): Scriptable {
+    /**
+     * 只读冻结的共享 ES6 标准库原型：避免每次无 jsLib 的 evalJS 都重建数十个原生原型与数百个内置函数。
+     * 脚本的顶层变量仍写入各自独立的 [ScriptBindings]，彼此隔离。
+     */
+    private val sealedStandardScope: Scriptable by lazy {
         val cx = Context.enter()
         try {
-            bindings.prototype = cx.initStandardObjects()
+            cx.initStandardObjects(null, true)
         } finally {
             Context.exit()
         }
+    }
+
+    override fun getRuntimeScope(bindings: ScriptBindings): Scriptable {
+        bindings.prototype = sealedStandardScope
         return bindings
     }
 

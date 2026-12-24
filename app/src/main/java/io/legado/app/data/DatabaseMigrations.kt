@@ -10,6 +10,15 @@ import io.legado.app.constant.BookType
 
 object DatabaseMigrations {
 
+    class Migration_137_138 : AutoMigrationSpec {
+        override fun onPostMigrate(db: SupportSQLiteDatabase) {
+            db.execSQL("update book_sources set loginUi = null where loginUi = 'null'")
+            db.execSQL("update rssSources set loginUi = null where loginUi = 'null'")
+            db.execSQL("update httpTTS set loginUi = null where loginUi = 'null'")
+            db.execSQL("update httpTTS set concurrentRate = '0' where concurrentRate is null")
+        }
+    }
+
     val migrations: Array<Migration> by lazy {
         arrayOf(
             migration_10_11, migration_11_12, migration_12_13, migration_13_14,

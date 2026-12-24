@@ -8,6 +8,21 @@ import kotlin.math.min
 @Suppress("SameParameterValue", "RegExpRedundantEscape")
 object ContentHelp {
 
+    private val REGEX_HTML_QUOT = "&quot;".toRegex()
+    private val REGEX_COLON_QUOTE = "[:：]['\"‘”“]+".toRegex()
+    private val REGEX_QUOTE_GAP_QUOTE = "[\"”“]+\\s*[\"”“][\\s\"”“]*".toRegex()
+    private val REGEX_NEWLINE_SPACES = "\n(\\s*)".toRegex()
+    private val REGEX_WHITESPACE_RUN = "[\u3000\\s]+".toRegex()
+    private val REGEX_WHITESPACE_CHAR = "[\u3000\\s]".toRegex()
+    private val REGEX_ADJACENT_QUOTES = "[\"”“]+\\s*[\"”“]+".toRegex()
+    private val REGEX_QUOTE_PUNCT_QUOTE = "[\"”“]+(？。！?!~)[\"”“]+".toRegex()
+    private val REGEX_QUOTE_PUNCT_NONQUOTE = "[\"”“]+(？。！?!~)([^\"”“])".toRegex()
+    private val REGEX_SPEECH_VERB_PERIOD = "([问说喊唱叫骂道着答])[\\.。]".toRegex()
+    private val REGEX_LEADING_SPACES = "^\\s+".toRegex()
+    private val REGEX_SPACE_QUOTE_GAP = "\\s*[\"”“]+\\s*[\"”“][\\s\"”“]*".toRegex()
+    private val REGEX_COLON_QUOTES_SPACE = "[:：][”“\"\\s]+".toRegex()
+    private val REGEX_NEWLINE_SPEAKER_QUOTE = "\n[\"“”]([^\n\"“”]+)([,:，：][\"”“])([^\n\"“”]+)".toRegex()
+
     /**
      * 段落重排算法入口。把整篇内容输入，连接错误的分段，再把每个段落调用其他方法重新切分
      *
@@ -21,11 +36,11 @@ object ContentHelp {
         var content1 = content
         val dict = makeDict(content1)
         val prepared = content1
-            .replaceMapped("&quot;".toRegex(), "“", projection)
-            .replaceMapped("[:：]['\"‘”“]+".toRegex(), "：“", projection)
-            .replaceMapped("[\"”“]+\\s*[\"”“][\\s\"”“]*".toRegex(), "”\n“", projection)
+            .replaceMapped(REGEX_HTML_QUOT, "“", projection)
+            .replaceMapped(REGEX_COLON_QUOTE, "：“", projection)
+            .replaceMapped(REGEX_QUOTE_GAP_QUOTE, "”\n“", projection)
 
-        var p = prepared.split("\n(\\s*)".toRegex()).toTypedArray()
+        var p = prepared.split(REGEX_NEWLINE_SPACES).toTypedArray()
 
         //初始化StringBuilder的长度,在原content的长度基础上做冗余
         var buffer = StringBuilder((content1.length * 1.15).toInt())
@@ -34,7 +49,7 @@ object ContentHelp {
         val dropTitle = chapterName.trim { it <= ' ' } == p[0].trim { it <= ' ' }
         if (!dropTitle) {
             // 去除段落内空格。unicode 3000 象形字间隔（中日韩符号和标点），不包含在\s内
-            buffer.append(p[0].replace("[\u3000\\s]+".toRegex(), ""))
+            buffer.append(p[0].replace(REGEX_WHITESPACE_RUN, ""))
         }
 
         //如果原文存在分段错误，需要把段落重新黏合
@@ -47,7 +62,7 @@ object ContentHelp {
             }
             // 段落开头以外的地方不应该有空格
             // 去除段落内空格。unicode 3000 象形字间隔（中日韩符号和标点），不包含在\s内
-            buffer.append(p[i].replace("[\u3000\\s]".toRegex(), ""))
+            buffer.append(p[i].replace(REGEX_WHITESPACE_CHAR, ""))
         }
         if (projection != null) {
             val before = if (dropTitle) {
@@ -61,14 +76,14 @@ object ContentHelp {
         //         ”。“处理为”。\n“。不考虑“？”  “！”的情况。
         // ”。xxx处理为 ”。\n xxx
         val segmented = buffer.toString()
-            .replaceMapped("[\"”“]+\\s*[\"”“]+".toRegex(), "”\n“", projection)
-            .replaceMapped("[\"”“]+(？。！?!~)[\"”“]+".toRegex(), "”$1\n“", projection)
-            .replaceMapped("[\"”“]+(？。！?!~)([^\"”“])".toRegex(), "”$1\n$2", projection)
+            .replaceMapped(REGEX_ADJACENT_QUOTES, "”\n“", projection)
+            .replaceMapped(REGEX_QUOTE_PUNCT_QUOTE, "”$1\n“", projection)
+            .replaceMapped(REGEX_QUOTE_PUNCT_NONQUOTE, "”$1\n$2", projection)
             .replaceMapped(
-                "([问说喊唱叫骂道着答])[\\.。]".toRegex(),
+                REGEX_SPEECH_VERB_PERIOD,
                 "$1。\n", projection
             )
-        p = segmented.split("\n".toRegex()).toTypedArray()
+        p = segmented.split('\n').toTypedArray()
         buffer = StringBuilder((content1.length * 1.15).toInt())
         val projectedParts = mutableListOf<TextProjection>()
         var partStart = 0
@@ -84,11 +99,11 @@ object ContentHelp {
         buffer = reduceLength(buffer)
         if (projection != null) check(projection.bindWhitespace(checkNotNull(beforeReduce), buffer.toString()))
         content1 = (buffer.toString() //         处理章节头部空格和换行
-            .replaceMapped("^\\s+".toRegex(), "", projection)
-            .replaceMapped("\\s*[\"”“]+\\s*[\"”“][\\s\"”“]*".toRegex(), "”\n“", projection)
-            .replaceMapped("[:：][”“\"\\s]+".toRegex(), "：“", projection)
-            .replaceMapped("\n[\"“”]([^\n\"“”]+)([,:，：][\"”“])([^\n\"“”]+)".toRegex(), "\n$1：“$3", projection)
-            .replaceMapped("\n(\\s*)".toRegex(), "\n", projection))
+            .replaceMapped(REGEX_LEADING_SPACES, "", projection)
+            .replaceMapped(REGEX_SPACE_QUOTE_GAP, "”\n“", projection)
+            .replaceMapped(REGEX_COLON_QUOTES_SPACE, "：“", projection)
+            .replaceMapped(REGEX_NEWLINE_SPEAKER_QUOTE, "\n$1：“$3", projection)
+            .replaceMapped(REGEX_NEWLINE_SPACES, "\n", projection))
         return content1
     }
 
@@ -102,7 +117,7 @@ object ContentHelp {
      * @return
      */
     private fun reduceLength(str: StringBuilder): StringBuilder {
-        val p = str.toString().split("\n".toRegex()).toTypedArray()
+        val p = str.toString().split('\n').toTypedArray()
         val l = p.size
         val b = BooleanArray(l)
         for (i in 0 until l) {

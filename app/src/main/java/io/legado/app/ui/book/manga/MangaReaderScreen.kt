@@ -1869,7 +1869,7 @@ private fun MangaPageImage(
     val imageRatio = aspectRatios[page.key]
     val isHorizontalPager = settings.scrollMode == MangaScrollMode.PAGE_LEFT_TO_RIGHT ||
         settings.scrollMode == MangaScrollMode.PAGE_RIGHT_TO_LEFT
-    DisposableEffect(
+    LaunchedEffect(
         page.key,
         imagePipelineKey,
         settings.autoBackground,
@@ -1882,20 +1882,20 @@ private fun MangaPageImage(
             (!settings.autoBackground && settings.menuColorSource != 1) ||
             automaticBackgrounds.containsKey(page.key)
         ) {
-            onDispose { }
-        } else {
-            val disposable = imageLoader.enqueue(
-                page.backgroundColorRequest(
-                    context = context,
-                    sourceOrigin = settings.sourceOrigin,
-                    fallbackColor = settings.backgroundColor,
-                    aspectRatio = imageRatio,
-                    fileOwner = fileOwner,
-                ) { colors ->
-                    automaticBackgrounds[page.key] = colors
-                },
-            )
-            onDispose(disposable::dispose)
+            return@LaunchedEffect
+        }
+        val request = page.backgroundColorRequest(
+            context = context,
+            sourceOrigin = settings.sourceOrigin,
+            aspectRatio = imageRatio,
+            fileOwner = fileOwner,
+        )
+        val result = imageLoader.execute(request)
+        if (result is coil3.request.SuccessResult) {
+            val colors = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                extractMangaEdgeColors(result.image.toBitmap(), settings.backgroundColor)
+            }
+            automaticBackgrounds[page.key] = colors
         }
     }
 
@@ -2300,10 +2300,8 @@ internal fun MangaReaderItemUi.Page.imageRequest(
 private fun MangaReaderItemUi.Page.backgroundColorRequest(
     context: android.content.Context,
     sourceOrigin: String?,
-    fallbackColor: Color,
     aspectRatio: Float,
     fileOwner: MangaImageFileOwner? = null,
-    onColors: (MangaPageEdgeColors) -> Unit,
 ): ImageRequest = ImageRequest.Builder(context)
     .data(translatedImageUrl?.let { java.io.File(requireNotNull(android.net.Uri.parse(it).path)) } ?: imageUrl)
     .let { builder ->
@@ -2312,6 +2310,7 @@ private fun MangaReaderItemUi.Page.backgroundColorRequest(
         }
     }
     .allowHardware(false)
+    .memoryCachePolicy(coil3.request.CachePolicy.DISABLED)
     .apply {
         extras[CoverExtras.Manga] = true
         extras[CoverExtras.SourceOrigin] = sourceOrigin
@@ -2319,9 +2318,6 @@ private fun MangaReaderItemUi.Page.backgroundColorRequest(
         extras[CoverExtras.MangaChapterSubject] = chapterSubject
         extras[CoverExtras.MangaFileOwner] = fileOwner
     }
-    .listener(onSuccess = { _, result ->
-        onColors(extractMangaEdgeColors(result.image.toBitmap(), fallbackColor))
-    })
     .build()
 
 private fun backgroundDecodeSize(aspectRatio: Float): IntSize {
@@ -2363,25 +2359,51 @@ internal fun extractMangaEdgeColors(
         val endX = (bitmap.width - horizontalInset).coerceAtLeast(startX + 1)
         val stepX = ((endX - startX) / 96).coerceAtLeast(1)
         val stepY = ((endY - startY) / 8).coerceAtLeast(1)
-        val buckets = mutableMapOf<Int, MutableList<Int>>()
+        val stripWidth = endX - startX
+        val actualStripHeight = endY - startY
+        if (stripWidth <= 0 || actualStripHeight <= 0) return fallbackColor
+        val pixels = IntArray(stripWidth * actualStripHeight)
+        bitmap.getPixels(pixels, 0, stripWidth, startX, startY, stripWidth, actualStripHeight)
 
-        for (y in startY until endY step stepY) {
-            for (x in startX until endX step stepX) {
-                val pixel = bitmap.getPixel(x, y)
-                if (android.graphics.Color.alpha(pixel) < 128) continue
-                val bucket =
-                    (android.graphics.Color.red(pixel) / 24 shl 8) or
-                        (android.graphics.Color.green(pixel) / 24 shl 4) or
-                        (android.graphics.Color.blue(pixel) / 24)
-                buckets.getOrPut(bucket) { mutableListOf() }.add(pixel)
+        // 256 / 24 + 1 = 11 -> 11 * 11 * 11 = 1331 个桶，使用扁平原始数组避免装箱
+        val bucketCount = IntArray(1331)
+        val bucketR = IntArray(1331)
+        val bucketG = IntArray(1331)
+        val bucketB = IntArray(1331)
+        var bestBucket = -1
+        var bestCount = 0
+
+        var rowOffset = 0
+        val rowStep = stepY * stripWidth
+        while (rowOffset < pixels.size) {
+            var col = 0
+            while (col < stripWidth) {
+                val pixel = pixels[rowOffset + col]
+                if ((pixel ushr 24) >= 128) {
+                    val r = (pixel ushr 16) and 0xFF
+                    val g = (pixel ushr 8) and 0xFF
+                    val b = pixel and 0xFF
+                    val bucket = (r / 24) * 121 + (g / 24) * 11 + (b / 24)
+                    val nextCount = bucketCount[bucket] + 1
+                    bucketCount[bucket] = nextCount
+                    bucketR[bucket] += r
+                    bucketG[bucket] += g
+                    bucketB[bucket] += b
+                    if (nextCount > bestCount) {
+                        bestCount = nextCount
+                        bestBucket = bucket
+                    }
+                }
+                col += stepX
             }
+            rowOffset += rowStep
         }
 
-        val dominant = buckets.maxByOrNull { it.value.size }?.value ?: return fallbackColor
+        if (bestBucket < 0 || bestCount == 0) return fallbackColor
         val dominantColor = Color(
-            red = dominant.sumOf(android.graphics.Color::red) / dominant.size,
-            green = dominant.sumOf(android.graphics.Color::green) / dominant.size,
-            blue = dominant.sumOf(android.graphics.Color::blue) / dominant.size,
+            red = bucketR[bestBucket] / bestCount,
+            green = bucketG[bestBucket] / bestCount,
+            blue = bucketB[bestBucket] / bestCount,
         )
         val edgeRun = mangaEdgeRun(bitmap, top)
         return when {

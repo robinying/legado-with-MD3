@@ -18,6 +18,8 @@ import android.os.PowerManager
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
+import coil3.request.allowHardware
+import coil3.toBitmap
 import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.lifecycleScope
@@ -173,13 +175,17 @@ class AudioPlayService : BaseService(),
 
     private fun loadCover() {
         val coverPath = AudioPlay.book?.getDisplayCover()
+        if (coverPath.isNullOrBlank()) return
         execute {
-            ImageLoader
-                .loadBitmap(this@AudioPlayService, coverPath)
-                .submit()
-                .get()
+            val request = coil3.request.ImageRequest.Builder(this@AudioPlayService)
+                .data(coverPath)
+                .size(256, 256)
+                .allowHardware(false)
+                .build()
+            val result = coil3.SingletonImageLoader.get(this@AudioPlayService).execute(request)
+            (result as? coil3.request.SuccessResult)?.image?.toBitmap()
         }.onSuccess {
-            if (coverPath == AudioPlay.book?.getDisplayCover() && it.width > 16 && it.height > 16) {
+            if (it != null && coverPath == AudioPlay.book?.getDisplayCover() && it.width > 16 && it.height > 16) {
                 cover = it
                 upMediaMetadata()
                 upAudioPlayNotification()

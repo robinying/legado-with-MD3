@@ -77,6 +77,7 @@ import io.legado.app.utils.getPrefString
 import io.legado.app.utils.isDebuggable
 import io.legado.app.utils.isNightMode
 import kotlinx.coroutines.Dispatchers.Main
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -107,6 +108,13 @@ class App : Application(), SingletonImageLoader.Factory {
         super.onConfigurationChanged(newConfig)
         // 后台朗读可让进程在没有活跃阅读窗口时继续存活。
         get<AppUiConfigurationGateway>().synchronizeSystemDarkTheme(newConfig.isNightMode)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            BookCover.clearRandomDrawableCache()
+        }
     }
 
     override fun onCreate() {
@@ -155,19 +163,30 @@ class App : Application(), SingletonImageLoader.Factory {
             if (!colorImagePath.isNullOrBlank()) {
                 val file = File(colorImagePath)
                 if (file.exists()) {
-                    val bitmap = BitmapFactory.decodeFile(file.absolutePath)
-                    if (bitmap != null) {
-                        val colorAccuracy = true
-                        val targetWidth = if (colorAccuracy) (bitmap.width / 4).coerceAtMost(256) else 16
-                        val targetHeight = if (colorAccuracy) (bitmap.height / 4).coerceAtMost(256) else 16
-                        val scaledBitmap = bitmap.scale(targetWidth, targetHeight, false)
-
-                        val options = DynamicColorsOptions.Builder()
-                            .setContentBasedSource(scaledBitmap)
-                            .build()
-
-                        DynamicColors.applyToActivitiesIfAvailable(this, options)
-                        bitmap.recycle()
+                    // 先读边界并降采样至 <= 256px，避免冷启动主线程全分辨率解码大图（12MP 约 48MB）
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.absolutePath, bounds)
+                    if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                        var sample = 1
+                        while (bounds.outWidth / (sample * 2) >= 256 && bounds.outHeight / (sample * 2) >= 256) {
+                            sample *= 2
+                        }
+                        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                        val bitmap = BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+                        if (bitmap != null) {
+                            val targetWidth = (bitmap.width / 2).coerceIn(1, 256)
+                            val targetHeight = (bitmap.height / 2).coerceIn(1, 256)
+                            val scaledBitmap = bitmap.scale(targetWidth, targetHeight, false)
+                            try {
+                                val options = DynamicColorsOptions.Builder()
+                                    .setContentBasedSource(scaledBitmap)
+                                    .build()
+                                DynamicColors.applyToActivitiesIfAvailable(this, options)
+                            } finally {
+                                if (scaledBitmap !== bitmap) scaledBitmap.recycle()
+                                bitmap.recycle()
+                            }
+                        }
                     }
                 }
             }else{
@@ -235,6 +254,17 @@ class App : Application(), SingletonImageLoader.Factory {
             launch { installGmsTlsProvider(appCtx) }
             //初始化封面
             BookCover.toString()
+            //初始化简繁转换引擎
+            when (readGateway.currentSettings.chineseConverterType) {
+                1 -> {
+                    ChineseUtils.fixT2sDict()
+                    ChineseUtils.preLoad(true, TransType.TRADITIONAL_TO_SIMPLE)
+                }
+
+                2 -> ChineseUtils.preLoad(true, TransType.SIMPLE_TO_TRADITIONAL)
+            }
+            // 非首屏必需的过期数据清理、目录清理与 WebDAV 同步延后执行，避免与冷启动首帧及书架加载争抢 CPU/IO/SQLite 锁
+            delay(2500L)
             //清除过期数据
             appDb.cacheDao.clearDeadline(System.currentTimeMillis())
             if (getPrefBoolean(PreferKey.autoClearExpired, true)) {
@@ -246,15 +276,6 @@ class App : Application(), SingletonImageLoader.Factory {
             Backup.clearCache()
             get<ReadStyleGateway>().clearUnusedBackgrounds()
             ThemeConfigStore.clearBg()
-            //初始化简繁转换引擎
-            when (readGateway.currentSettings.chineseConverterType) {
-                1 -> {
-                    ChineseUtils.fixT2sDict()
-                    ChineseUtils.preLoad(true, TransType.TRADITIONAL_TO_SIMPLE)
-                }
-
-                2 -> ChineseUtils.preLoad(true, TransType.SIMPLE_TO_TRADITIONAL)
-            }
             //调整排序序号
             SourceHelp.adjustSortNumber()
             //同步阅读记录

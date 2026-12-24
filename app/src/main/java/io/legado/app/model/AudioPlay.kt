@@ -27,6 +27,7 @@ import io.legado.app.utils.postEvent
 import io.legado.app.utils.startService
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers.IO
@@ -68,9 +69,9 @@ object AudioPlay : CoroutineScope by MainScope() {
     var playMode = PlayMode.LIST_END_STOP
     var speed = 1f  // 播放倍速（进程内记忆，AUDIO_SPEED 事件回写）
     var status = Status.STOP
-    private var activityContext: Context? = null
+    private var activityContextRef: WeakReference<Context>? = null
     private var serviceContext: AudioPlayService? = null
-    private val context: Context get() = activityContext ?: serviceContext ?: appCtx
+    private val context: Context get() = serviceContext ?: appCtx
     var callback: CallBack? = null
     var book: Book? = null
     var chapterSize = 0
@@ -493,15 +494,15 @@ object AudioPlay : CoroutineScope by MainScope() {
     }
 
     fun register(context: Context) {
-        activityContext = context
+        activityContextRef = WeakReference(context)
         callback = context as CallBack
         // 主动更新歌词状态，确保重新进入时歌词控件能正确显示
         callback?.upLyric(durLyric)
     }
 
     fun unregister(context: Context) {
-        if (activityContext === context) {
-            activityContext = null
+        if (activityContextRef?.get() === context) {
+            activityContextRef = null
             callback = null
             // An active service owns pending chapter playback after the player UI closes.
             if (serviceContext == null && chapterLoad != null) cancelChapterLoad()

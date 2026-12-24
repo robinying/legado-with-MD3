@@ -41,11 +41,15 @@ class LegadoGlideModule : AppGlideModule() {
 
     override fun applyOptions(context: Context, builder: GlideBuilder) {
         super.applyOptions(context, builder)
-        val calculator = MemorySizeCalculator.Builder(context).build()
+        // 主图片栈已迁至 Coil 3；收紧 Glide 内存与磁盘配额（原 1GB 磁盘 + 默认全额内存），避免双框架常驻争抢堆内存
+        val calculator = MemorySizeCalculator.Builder(context)
+            .setMemoryCacheScreens(0.5f)
+            .setBitmapPoolScreens(0.5f)
+            .build()
         val bitmapPool = AsyncRecycleBitmapPool(calculator.bitmapPoolSize)
         builder.setMemorySizeCalculator(calculator)
         builder.setBitmapPool(bitmapPool)
-        builder.setDiskCache(InternalCacheDiskCacheFactory(context, 1024 * 1024 * 1000))
+        builder.setDiskCache(InternalCacheDiskCacheFactory(context, 64L * 1024L * 1024L))
         if (!BuildConfig.DEBUG && !otherSettingsGateway.currentSettings.recordLog) {
             builder.setLogLevel(Log.ERROR)
         }

@@ -159,7 +159,8 @@ class CoverInterceptor(
             // 图集图片 / 编辑页本地选图得到的文件路径不是网络地址：交给平台加载器，
             // 不走 AnalyzeUrl 与持久封面缓存。否则 preferCache 的书架请求会被本书别名
             // 命中，把上次的网络封面错误地盖在刚选定的本地封面上。
-            if (isLocalCoverPath(data)) {
+            val isLocalPath = withContext(Dispatchers.IO) { isLocalCoverPath(data) }
+            if (isLocalPath) {
                 val localData: Any = if (
                     data.startsWith("content:", true) || data.startsWith("file:", true)
                 ) {
@@ -187,9 +188,12 @@ class CoverInterceptor(
             val bookUrl = request.extras[CoverExtras.BookUrl]
             val preferCache = request.extras[CoverExtras.PreferCache] == true
             if (!isManga && !data.startsWith("data:", true)) {
-                val exactFile = CoverFileCache.read(data)
-                val cachedFile = exactFile
-                    ?: bookUrl?.takeIf { preferCache }?.let { CoverFileCache.readByBookUrl(it) }
+                val (exactFile, cachedFile) = withContext(Dispatchers.IO) {
+                    val exact = CoverFileCache.read(data)
+                    val cached = exact
+                        ?: bookUrl?.takeIf { preferCache }?.let { CoverFileCache.readByBookUrl(it) }
+                    exact to cached
+                }
                 cachedFile?.let { file ->
                     // 精确命中且带 bookUrl 时，顺手把本书别名指向这个文件，
                     // 之后书源轮换 URL 也能靠别名命中，不必重新下载。

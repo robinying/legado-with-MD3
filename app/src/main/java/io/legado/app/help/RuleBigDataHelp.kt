@@ -1,5 +1,6 @@
 package io.legado.app.help
 
+import android.util.LruCache
 import io.legado.app.data.appDb
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.MD5Utils
@@ -16,8 +17,24 @@ object RuleBigDataHelp {
     private val bookData = FileUtils.createFolderIfNotExist(ruleDataDir, "book")
     private val rssData = FileUtils.createFolderIfNotExist(ruleDataDir, "rss")
 
+    // 有界内存缓存（含未命中哨兵），避免高频 JS 规则反复 stat/read 小文件
+    private const val ABSENT = "\u0000__ABSENT__"
+    private val variableCache = object : LruCache<String, String>(512) {
+        override fun sizeOf(key: String, value: String): Int = 1
+    }
+
+    private fun readCached(cacheKey: String, file: File): String? {
+        variableCache.get(cacheKey)?.let { cached ->
+            return if (cached === ABSENT) null else cached
+        }
+        val value = if (file.exists()) file.readText() else null
+        variableCache.put(cacheKey, value ?: ABSENT)
+        return value
+    }
+
     suspend fun clearInvalid() {
         withContext(IO) {
+            variableCache.evictAll()
             bookData.listFiles()?.forEach {
                 if (it.isFile) {
                     FileUtils.delete(it)
@@ -54,9 +71,12 @@ object RuleBigDataHelp {
     fun putBookVariable(bookUrl: String, key: String, value: String?) {
         val md5BookUrl = MD5Utils.md5Encode(bookUrl)
         val md5Key = MD5Utils.md5Encode(key)
+        val cacheKey = "b:$md5BookUrl:$md5Key"
         if (value == null) {
+            variableCache.put(cacheKey, ABSENT)
             FileUtils.delete(FileUtils.getPath(bookData, md5BookUrl, "$md5Key.txt"), true)
         } else {
+            variableCache.put(cacheKey, value)
             val valueFile = FileUtils.createFileIfNotExist(bookData, md5BookUrl, "$md5Key.txt")
             valueFile.writeText(value)
             val bookUrlFile = File(FileUtils.getPath(bookData, md5BookUrl, "bookUrl.txt"))
@@ -69,27 +89,25 @@ object RuleBigDataHelp {
     fun getBookVariable(bookUrl: String, key: String?): String? {
         val md5BookUrl = MD5Utils.md5Encode(bookUrl)
         val md5Key = MD5Utils.md5Encode(key)
+        val cacheKey = "b:$md5BookUrl:$md5Key"
         val file = File(FileUtils.getPath(bookData, md5BookUrl, "$md5Key.txt"))
-        if (file.exists()) {
-            return file.readText()
-        }
-        return null
+        return readCached(cacheKey, file)
     }
 
     fun hasBookVariable(bookUrl: String, key: String): Boolean {
-        val md5BookUrl = MD5Utils.md5Encode(bookUrl)
-        val md5Key = MD5Utils.md5Encode(key)
-        val file = File(FileUtils.getPath(bookData, md5BookUrl, "$md5Key.txt"))
-        return file.exists()
+        return getBookVariable(bookUrl, key) != null
     }
 
     fun putChapterVariable(bookUrl: String, chapterUrl: String, key: String, value: String?) {
         val md5BookUrl = MD5Utils.md5Encode(bookUrl)
         val md5ChapterUrl = MD5Utils.md5Encode(chapterUrl)
         val md5Key = MD5Utils.md5Encode(key)
+        val cacheKey = "c:$md5BookUrl:$md5ChapterUrl:$md5Key"
         if (value == null) {
+            variableCache.put(cacheKey, ABSENT)
             FileUtils.delete(FileUtils.getPath(bookData, md5BookUrl, md5ChapterUrl, "$md5Key.txt"))
         } else {
+            variableCache.put(cacheKey, value)
             val valueFile =
                 FileUtils.createFileIfNotExist(bookData, md5BookUrl, md5ChapterUrl, "$md5Key.txt")
             valueFile.writeText(value)
@@ -104,21 +122,22 @@ object RuleBigDataHelp {
         val md5BookUrl = MD5Utils.md5Encode(bookUrl)
         val md5ChapterUrl = MD5Utils.md5Encode(chapterUrl)
         val md5Key = MD5Utils.md5Encode(key)
+        val cacheKey = "c:$md5BookUrl:$md5ChapterUrl:$md5Key"
         val file = File(FileUtils.getPath(bookData, md5BookUrl, md5ChapterUrl, "$md5Key.txt"))
-        if (file.exists()) {
-            return file.readText()
-        }
-        return null
+        return readCached(cacheKey, file)
     }
 
     fun putRssVariable(origin: String, link: String, key: String, value: String?) {
         val md5Origin = MD5Utils.md5Encode(origin)
         val md5Link = MD5Utils.md5Encode(link)
         val md5Key = MD5Utils.md5Encode(key)
+        val cacheKey = "r:$md5Origin:$md5Link:$md5Key"
         val filePath = FileUtils.getPath(rssData, md5Origin, md5Link, "$md5Key.txt")
         if (value == null) {
+            variableCache.put(cacheKey, ABSENT)
             FileUtils.delete(filePath)
         } else {
+            variableCache.put(cacheKey, value)
             val valueFile = FileUtils.createFileIfNotExist(filePath)
             valueFile.writeText(value)
             val originFile = File(FileUtils.getPath(rssData, md5Origin, "origin.txt"))
@@ -136,11 +155,9 @@ object RuleBigDataHelp {
         val md5Origin = MD5Utils.md5Encode(origin)
         val md5Link = MD5Utils.md5Encode(link)
         val md5Key = MD5Utils.md5Encode(key)
+        val cacheKey = "r:$md5Origin:$md5Link:$md5Key"
         val filePath = FileUtils.getPath(rssData, md5Origin, md5Link, "$md5Key.txt")
         val file = File(filePath)
-        if (file.exists()) {
-            return file.readText()
-        }
-        return null
+        return readCached(cacheKey, file)
     }
 }

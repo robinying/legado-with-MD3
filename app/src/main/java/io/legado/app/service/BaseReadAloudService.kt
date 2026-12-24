@@ -22,6 +22,8 @@ import android.os.SystemClock
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
+import coil3.request.allowHardware
+import coil3.toBitmap
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyManager
 import androidx.annotation.CallSuper
@@ -328,12 +330,17 @@ abstract class BaseReadAloudService : BaseService(),
         upMediaSessionPlaybackState(PlaybackStateCompat.STATE_PLAYING)
         applyPersistedTimer()
         execute {
-            ImageLoader
-                .loadBitmap(this@BaseReadAloudService, bookSession.book?.getDisplayCover())
-                .submit()
-                .get()
+            val coverPath = bookSession.book?.getDisplayCover()
+            if (coverPath.isNullOrBlank()) return@execute null
+            val request = coil3.request.ImageRequest.Builder(this@BaseReadAloudService)
+                .data(coverPath)
+                .size(256, 256)
+                .allowHardware(false)
+                .build()
+            val result = coil3.SingletonImageLoader.get(this@BaseReadAloudService).execute(request)
+            (result as? coil3.request.SuccessResult)?.image?.toBitmap()
         }.onSuccess {
-            if (it.width > 16 && it.height > 16) {
+            if (it != null && it.width > 16 && it.height > 16) {
                 cover = it
                 upMediaMetadata()
                 upReadAloudNotification()

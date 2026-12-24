@@ -169,9 +169,21 @@ class BookshelfViewModel(
         get() = downloadCacheSettingsGateway.currentSettings.threadCount
             .coerceIn(1, AppConst.MAX_THREAD)
 
+    @Volatile
+    private var cachedUpdateDispatcher: Pair<Int, CoroutineDispatcher>? = null
+
     @OptIn(ExperimentalCoroutinesApi::class)
     private val updateDispatcher: CoroutineDispatcher
-        get() = Dispatchers.IO.limitedParallelism(updateConcurrency)
+        get() {
+            val concurrency = updateConcurrency
+            val cached = cachedUpdateDispatcher
+            if (cached != null && cached.first == concurrency) {
+                return cached.second
+            }
+            return Dispatchers.IO.limitedParallelism(concurrency).also {
+                cachedUpdateDispatcher = concurrency to it
+            }
+        }
 
     private val _effects = MutableSharedFlow<BookshelfEffect>(extraBufferCapacity = 16)
     val effects = _effects.asSharedFlow()
